@@ -88,7 +88,7 @@ def build() -> Path:
     (dest_dir / "output").mkdir(exist_ok=True)
     (dest_dir / "config").mkdir(exist_ok=True)
 
-    zip_path = portable_root / f"小海脱敏助手_Portable_v{__version__}_win64.zip"
+    zip_path = portable_root / f"XiaoHaiRedact_Portable_v{__version__}_win64.zip"
     if zip_path.exists():
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:

@@ -2,7 +2,7 @@
 
 > ## 直接下载绿色免安装版（含 `小海脱敏助手.exe`，无需 Python 环境）
 >
-> **[点击下载：小海脱敏助手_Portable_v1.1.0_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.1.0/小海脱敏助手_Portable_v1.1.0_win64.zip)**（约 155 MB）
+> **[点击下载：XiaoHaiRedact_Portable_v1.1.0_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.1.0/XiaoHaiRedact_Portable_v1.1.0_win64.zip)**（约 171 MB；GitHub 会自动去除附件名中的汉字，因此外层压缩包用英文名，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
 >
 > - **请勿**点击仓库页右侧 `Code → Download ZIP`，也**不要**下载 Releases 页底部的 `Source code (zip)`——那些是**源代码包**，不含 exe。
 > - 解压后打开 `小海脱敏助手` 文件夹，第一层即可看到 **`小海脱敏助手.exe`**，双击运行（exe 需与同目录 `_internal` 放在一起）。
@@ -134,7 +134,7 @@ python -m unittest discover -s tests -v
 ```bash
 python build_windows.py
 ```
-产物：`dist_portable/小海脱敏助手/`（含 `licenses/` 与说明书）及 `dist_portable/小海脱敏助手_Portable_v1.1.0_win64.zip`。
+产物：`dist_portable/小海脱敏助手/`（含 `licenses/` 与说明书）及 `dist_portable/XiaoHaiRedact_Portable_v1.1.0_win64.zip`（外层用英文名避免 GitHub 截断中文附件名，包内文件夹与 exe 为中文名）。
 
 > 关于杀软误报：打包沿用本地用 `zig cc` 从 PyInstaller 6.22.3 源码重新编译的引导程序（重编脚本见 `tools/rebuild_bootloader.py`），关闭 UPX，内嵌完整 PE 版本信息，降低启发式误报。未购买商业代码签名证书，若遇 SmartScreen「Windows 已保护你的电脑」提示，点「更多信息」→「仍要运行」。
 
