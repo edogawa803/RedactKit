@@ -2,12 +2,14 @@
 
 > ## 直接下载绿色免安装版（含 `小海脱敏助手.exe`，无需 Python 环境）
 >
-> **[点击下载：XiaoHaiRedact_Portable_v1.2.0_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.2.0/XiaoHaiRedact_Portable_v1.2.0_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
+> **[点击下载：XiaoHaiRedact_Portable_v1.2.1_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.2.1/XiaoHaiRedact_Portable_v1.2.1_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
 >
 > - **请勿**点击仓库页右侧 `Code → Download ZIP`，也**不要**下载 Releases 页底部的 `Source code (zip)`——那些是**源代码包**，不含 exe。
 > - 解压后打开 `小海脱敏助手` 文件夹，第一层即可看到 **`小海脱敏助手.exe`**，双击运行（exe 需与同目录 `_internal` 放在一起）。
 > - 所有 Releases 见 [发布页](https://github.com/edogawa803/RedactKit/releases)。
 
+> **v1.2.1 小改进**：针对 Kimi 等接口返回 `HTTP 401 Invalid Authentication`（Key 鉴权失败）增加了中文分点诊断（自动识别 `sk-kimi-` 订阅 Key 与开放平台 Key 混用、国内/国际站端点不匹配等常见原因），新增「获取 Key 页面」直达官方 API Key 管理页按钮，并自动清理粘贴 Key 时混入的空白、引号与反引号；错误横幅不再堆砌原始 JSON。
+>
 > **v1.2.0 更新说明**：
 > 1. **启动优先询问是否接入 AI API**：打开软件立即弹出选择窗（接入 AI API / 纯本地离线模式 / 保持当前设置直接进入）；选“接入 AI API”自动跳到「接入 AI」页并定位到 Key 输入框。
 > 2. **界面大幅做减法**：只保留必要可选项。「接入 AI」页只留服务商、Base URL、Key、已默认配好的文本/视觉模型、「一键接入 AI」按钮和一个可选视觉开关，其余超时/代理/HaS/印章/人脸等参数收进默认折叠的「高级设置」；「批量脱敏」页输出卡只留输出目录，命名/报告选项默认折叠；「识别规则」标签页从 5 个精简到 3 个（识别范围、补充敏感词/指定替换、高级规则）。

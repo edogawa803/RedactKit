@@ -9,6 +9,8 @@ import time
 import cv2
 import requests
 
+_MEM_KEY_CACHE: dict[str, str] = {}
+
 AI_PROVIDERS = {
     "kimi": {
         "name": "Kimi（Moonshot 月之暗面）",
@@ -18,6 +20,7 @@ AI_PROVIDERS = {
         "text_models": ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"],
         "vision_models": ["kimi-k3", "kimi-k3.1-pro"],
         "hint": "已自动配好文本模型 kimi-k3 与视觉模型 kimi-k3。只需在第 2 步粘贴 API Key，再点第 3 步「一键接入 AI」即可。",
+        "key_page": "https://platform.moonshot.cn/console/api-keys",
     },
     "deepseek": {
         "name": "DeepSeek",
@@ -27,6 +30,7 @@ AI_PROVIDERS = {
         "text_models": ["deepseek-flash", "deepseek-v4-pro"],
         "vision_models": ["deepseek-flash"],
         "hint": "已默认填好文本模型 deepseek-flash 与视觉模型 deepseek-flash（官方支持图像理解）。文本识别自动关闭思考模式加速；deepseek-v4-pro 不支持图片，请勿用作视觉模型。",
+        "key_page": "https://platform.deepseek.com/api_keys",
     },
     "openai": {
         "name": "OpenAI GPT",
@@ -36,6 +40,7 @@ AI_PROVIDERS = {
         "text_models": ["gpt-4o-mini", "gpt-4o", "gpt-5-mini"],
         "vision_models": ["gpt-4o-mini", "gpt-4o"],
         "hint": "已默认填好文本与视觉模型 gpt-4o-mini（支持文本与图像）。国内网络访问需确保网络可达或在下方勾选走系统代理。",
+        "key_page": "https://platform.openai.com/api-keys",
     },
     "custom": {
         "name": "自定义 OpenAI 兼容（vLLM / Ollama / 内网）",
@@ -45,6 +50,7 @@ AI_PROVIDERS = {
         "text_models": ["qwen2.5:7b"],
         "vision_models": ["qwen2.5vl:7b"],
         "hint": "支持任意 OpenAI 兼容 /chat/completions 接口。本机 Ollama 默认 http://127.0.0.1:11434/v1，通常 API Key 可留空，视觉模型需选多模态模型。",
+        "key_page": "",
     },
 }
 
@@ -53,13 +59,49 @@ def _cred_target(provider_id: str) -> str:
     return f"RedactKit/AI_API_Key/{provider_id or 'custom'}"
 
 
-_MEM_KEY_CACHE: dict[str, str] = {}
+def clean_api_key(raw: str) -> str:
+    """清理用户复制 API Key 时混入的空格、换行、引号或 Markdown 反引号（API Key 本身不含空白字符）。"""
+    if not raw:
+        return ""
+    s = re.sub(r"\s+", "", str(raw))
+    s = s.strip("\"'`“”‘’")
+    return s
+
+
+def extract_server_error_text(raw_body: str) -> str:
+    """从 OpenAI 风格错误 JSON 中提取简洁 message，避免把大段原始 JSON 堆到界面上。"""
+    try:
+        obj = json.loads(raw_body)
+        if isinstance(obj, dict):
+            err = obj.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"])[:220]
+            if obj.get("message"):
+                return str(obj["message"])[:220]
+    except Exception:
+        pass
+    return (raw_body or "").strip()[:220]
+
+
+def key_diagnosis(key: str, base_url: str) -> str:
+    """根据 Key 特征和接口地址给出针对性排查提示。"""
+    k = clean_api_key(key)
+    url = (base_url or "").lower()
+    tips: list[str] = []
+    if k.startswith("sk-kimi-"):
+        tips.append("检测到 Key 以 sk-kimi- 开头（Kimi Code 会员订阅 Key 特征）：这类订阅 Key 与按量计费的 api.moonshot.cn / api.moonshot.ai 开放平台不通用！")
+        tips.append("请到 Moonshot 开放平台控制台「API Key 管理」单独创建按量 API Key（注意区分 Kimi 会员订阅与开放平台按量计费）。")
+    if "moonshot.cn" in url and k and not k.startswith("sk-kimi-"):
+        tips.append("若你的 Key 是在 Moonshot 国际站（platform.moonshot.ai）申请的，请把 Base URL 改为 https://api.moonshot.ai/v1 再测。")
+    if not k:
+        tips.append("当前 API Key 为空，请先粘贴 API Key。")
+    return "\n".join(tips)
 
 
 def save_api_key(provider_id: str, api_key: str) -> bool:
     """将 API Key 写入 Windows 凭据管理器（str 传入，pywin32 内部转 UTF-16LE）；失败也不抛异常阻塞程序。"""
     pid = provider_id or "custom"
-    key = (api_key or "").strip()
+    key = clean_api_key(api_key)
     if key:
         _MEM_KEY_CACHE[pid] = key
     else:
@@ -238,7 +280,7 @@ class AIClient:
         for suffix in ("/chat/completions", "/chat/completion"):
             if self.base_url.endswith(suffix):
                 self.base_url = self.base_url[: -len(suffix)]
-        self.api_key = (api_key or "").strip()
+        self.api_key = clean_api_key(api_key)
         self.model = (model or "").strip()
         self.timeout = max(10, int(timeout or 60))
         self.max_retries = max(1, int(max_retries or 3))
@@ -331,7 +373,7 @@ class AIClient:
                     time.sleep(min(2 ** (attempt - 1), 4))
                     continue
                 if r.status_code >= 400:
-                    msg_err = f"HTTP {r.status_code}：{r.text[:220]}"
+                    msg_err = f"HTTP {r.status_code}：{extract_server_error_text(r.text)}"
                     last_err = msg_err
                     if r.status_code in (400, 401, 403, 404, 422):
                         self._trip(msg_err)

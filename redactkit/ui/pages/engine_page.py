@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from ...core.ai_client import AI_PROVIDERS, AIClient, load_api_key, save_api_key
+from ...core.ai_client import AI_PROVIDERS, AIClient, clean_api_key, key_diagnosis, load_api_key, save_api_key
 from ...core.has_client import HaSClient
 from ...core.schemas import is_local_or_private_url
 from ...core.settings import ai_config_signature, portable_root
@@ -104,6 +104,7 @@ class EnginePage(QWidget):
         url_row.addWidget(QLabel("Base URL"))
         self.ai_base_url = QLineEdit()
         self.ai_base_url.textChanged.connect(self._update_privacy_label)
+        self.ai_base_url.textChanged.connect(self._toggle_key_page_btn)
         self.ai_base_url.textChanged.connect(lambda: self._mark_unverified("接口地址已修改，需重新验证"))
         url_row.addWidget(self.ai_base_url, 1)
         l_ai.addLayout(url_row)
@@ -118,10 +119,14 @@ class EnginePage(QWidget):
         self.ai_show_key.setObjectName("ghostBtn")
         self.ai_show_key.setCheckable(True)
         self.ai_show_key.toggled.connect(lambda on: self.ai_api_key.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
+        self.ai_open_key_page = QPushButton("获取 Key 页面")
+        self.ai_open_key_page.setObjectName("ghostBtn")
+        self.ai_open_key_page.clicked.connect(self._open_key_page)
         self.ai_save_key = QPushButton("保存 Key")
         self.ai_save_key.clicked.connect(self._save_key_only)
         key_row.addWidget(self.ai_api_key, 1)
         key_row.addWidget(self.ai_show_key)
+        key_row.addWidget(self.ai_open_key_page)
         key_row.addWidget(self.ai_save_key)
         l_ai.addLayout(key_row)
 
@@ -412,9 +417,23 @@ class EnginePage(QWidget):
         self.ai_vision_model.setCurrentText(info.get("default_vision", ""))
         self.mw.log(f"已恢复 {info['name']} 推荐默认模型：文本 {info.get('default_model')}，视觉 {info.get('default_vision')}")
 
+    def _open_key_page(self):
+        pid = self.ai_provider.currentData() or "custom"
+        url = AI_PROVIDERS.get(pid, {}).get("key_page", "")
+        if url:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl(url))
+            self.mw.log(f"已在浏览器打开官方 API Key 管理页：{url}（请在此创建「开放平台 API Key」，而非 Kimi Code 会员订阅 Key）")
+
     def save_api_key_current(self):
         pid = self.ai_provider.currentData() or "custom"
-        save_api_key(pid, self.ai_api_key.text())
+        cleaned = clean_api_key(self.ai_api_key.text())
+        if self.ai_api_key.text() != cleaned:
+            self.ai_api_key.blockSignals(True)
+            self.ai_api_key.setText(cleaned)
+            self.ai_api_key.blockSignals(False)
+        save_api_key(pid, cleaned)
 
     # ---- provider & AI handlers ----
     def _on_provider_changed(self, idx: int):
@@ -445,8 +464,14 @@ class EnginePage(QWidget):
 
         self.ai_hint_label.setText(info["hint"])
         self._update_privacy_label()
+        self._toggle_key_page_btn()
         if not getattr(self, "_loading", False):
             self._mark_unverified("已切换服务商预设，默认模型已自动填好，请测试或保存后自动验证")
+
+    def _toggle_key_page_btn(self, *_):
+        if hasattr(self, "ai_open_key_page"):
+            pid = self.ai_provider.currentData() or "custom"
+            self.ai_open_key_page.setEnabled(bool(AI_PROVIDERS.get(pid, {}).get("key_page")))
 
     def _update_privacy_label(self):
         url = self.ai_base_url.text().strip()
@@ -479,7 +504,7 @@ class EnginePage(QWidget):
     def _test_ai(self, target: str = "text"):
         self.save_api_key_current()
         base = self.ai_base_url.text().strip()
-        key = self.ai_api_key.text().strip()
+        key = clean_api_key(self.ai_api_key.text())
         t_model = self.ai_model.currentText().strip()
         v_model = (self.ai_vision_model.currentText().strip() or t_model)
         proxy = self.chk_ai_use_proxy.isChecked()
@@ -566,7 +591,7 @@ class EnginePage(QWidget):
                 self.mw.settings["ai_verified_sig"] = self.current_signature()
                 self.mw.settings["ai_verified_note"] = msg
             else:
-                self.set_link_banner("err", f"✕ AI 接口连接失败（当前勾选 AI 但未连通，批量处理时会自动回退本地离线引擎完成！）\n失败原因：{msg}\n请检查 API Key 是否正确、模型名是否存在、视觉模型是否支持图像，或点“恢复预设默认模型”。")
+                self.set_link_banner("err", self._build_friendly_error(msg, pname))
                 self.mw.settings["ai_verified"] = False
                 self.mw.settings["ai_verified_sig"] = self.current_signature()
                 self.mw.settings["ai_verified_note"] = msg
@@ -574,6 +599,33 @@ class EnginePage(QWidget):
             if hasattr(self.mw, "refresh_ai_status"):
                 self.mw.refresh_ai_status()
             self.ai_verified_changed.emit(ok, msg, self.current_signature())
+
+    def _build_friendly_error(self, msg: str, pname: str) -> str:
+        m = msg or ""
+        key = clean_api_key(self.ai_api_key.text())
+        base_url = self.ai_base_url.text().strip()
+        if "401" in m or "Invalid Authentication" in m or "invalid_api_key" in m:
+            lines = [
+                f"✕ 已连上 {pname} 服务器，但鉴权未通过（HTTP 401：API Key 无效或与当前接口地址不匹配）",
+                "· 软件请求已正常送达，问题出在 API Key 本身（还没轮到检查模型名，因此不是模型问题）。",
+            ]
+            kd = key_diagnosis(key, base_url)
+            if kd:
+                lines.append(kd)
+            lines.append("建议排查：")
+            lines.append(f"1. 点上方「获取 Key 页面」直达官方 API Key 管理页，重新创建一个【开放平台 API Key】再粘贴测试；")
+            if "moonshot" in base_url:
+                lines.append("2. 注意区分：Kimi Code 会员订阅页（kimi.com 订阅控制台）的 Key 与按量计费的开放平台 Key 是两套独立体系，不能混用。")
+                lines.append("3. 也可切换服务商下拉框改用 DeepSeek（deepseek-flash，国内直连稳定、便宜）测试。")
+            else:
+                lines.append("2. 确认 Key 复制完整、没有过期或欠费，或点击「拉取模型列表」看是否能返回模型。")
+            return "\n".join(lines)
+        short = m if len(m) <= 320 else m[:320] + "…"
+        return (
+            f"✕ AI 接口未连通（未通过测试不影响软件运行，批量脱敏时会自动回退本地规则完成）\n"
+            f"原因：{short}\n"
+            f"建议：检查 Base URL 是否正确、模型名是否填对（点“恢复预设默认模型”可一键还原）、网络或代理是否可达。"
+        )
 
     # ---- HaS ----
     def _test_has(self):
