@@ -22,6 +22,9 @@ for pkg in ('rapidocr_onnxruntime', 'onnxruntime'):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
+    if pkg == 'onnxruntime':
+        h = [m for m in h if not (m.startswith('onnxruntime.tools') or m.startswith('onnxruntime.quantization'))]
+        d = [(src, dst) for (src, dst) in d if 'onnxruntime' not in src or ('datasets' not in src and 'tools' not in src)]
     hiddenimports += h
 
 excludes = [
@@ -71,6 +74,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon='assets/icon.ico',
+    version='version_info.txt',
 )
 
 coll = COLLECT(

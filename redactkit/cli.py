@@ -9,6 +9,14 @@ from .core.schemas import load_presets
 from .core.settings import default_config
 
 
+def _safe_print(msg: str) -> None:
+    try:
+        if sys.stdout is not None:
+            print(msg, flush=True)
+    except Exception:
+        pass
+
+
 def run_cli(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="RedactKit 无头批处理模式")
     parser.add_argument("inputs", nargs="*", help="输入文件或文件夹")
@@ -20,7 +28,7 @@ def run_cli(argv: list[str]) -> int:
     args = parser.parse_args(argv[2:] if len(argv) >= 2 and argv[1] == "--cli" else argv[1:])
 
     if not args.inputs:
-        print("请提供输入文件或文件夹", file=sys.stderr)
+        _safe_print("请提供输入文件或文件夹")
         return 2
 
     cfg = default_config()
@@ -43,16 +51,14 @@ def run_cli(argv: list[str]) -> int:
         cfg["custom_words"] += Path(args.words).read_text(encoding="utf-8").splitlines()
 
     tasks = collect_files_from_paths(args.inputs)
-    print(f"[RedactKit CLI] 共发现 {len(tasks)} 个文件，输出到 {cfg['output_dir']}")
+    _safe_print(f"[RedactKit CLI] 共发现 {len(tasks)} 个文件，输出到 {cfg['output_dir']}")
     if not tasks:
         return 1
 
     results = run_batch(
         tasks, cfg,
-        progress_cb=lambda pct, msg: print(f"\r进度 {pct:5.1f}%  {msg[:60]:60s}", end="", flush=True),
-        log_cb=lambda msg, lvl: print(f"\n[{lvl}] {msg}"),
+        log_cb=lambda msg, lvl: _safe_print(f"[{lvl}] {msg}"),
     )
-    print()
     ok = sum(1 for t in results if t.status == "已完成")
-    print(f"完成：{ok}/{len(results)} 成功，累计脱敏 {sum(t.hits for t in results)} 处")
+    _safe_print(f"完成：{ok}/{len(results)} 成功，累计脱敏 {sum(t.hits for t in results)} 处")
     return 0 if ok == len(results) else 1

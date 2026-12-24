@@ -68,6 +68,18 @@
 3. 双击 `RedactKit.exe` 运行（Windows 10 / 11 64 位）。
 4. 拖入文件 → 选择输出目录 → 点击「开始批量脱敏」。
 
+### 关于杀毒软件误报 / SmartScreen 提示（v1.0.1 起已专项优化）
+
+PyInstaller 打包的 Windows 程序因共用官方预编译引导程序特征，在部分杀毒软件（尤其是启发式引擎如 360 QVM、部分云查杀）中容易触发误报。`v1.0.1` 做了以下处理：
+
+- **引导程序本地重编**：使用 `zig cc` 从 PyInstaller 6.22.3 源码重新编译 `runw.exe`（重编脚本见 `tools/rebuild_bootloader.py`），消除预编译引导程序的已知文件特征。
+- **关闭 UPX、使用 onedir 目录模式**：压缩壳是杀软最常见的启发式触发因素之一，本项目始终关闭 UPX。
+- **补齐完整 PE 版本信息**：内嵌 `CompanyName`、`FileDescription`、`FileVersion` 等资源信息。
+- **清理启发式敏感代码**：移除窗口程序附加控制台句柄（`AttachConsole`/`CONOUT$`）及命令行拉起 `explorer` 的写法。
+- 已在发布前用 Windows Defender 官方扫描器（`MpCmdRun.exe`）对整包进行扫描，结果为 `found no threats`。
+
+若你的电脑弹出 SmartScreen 蓝色提示「Windows 已保护你的电脑」（这是因为未购买商业代码签名证书，属于未知发布者提示而非病毒告警），点击 **「更多信息」→「仍要运行」** 即可。若个别杀软仍误报，可在杀软隔离区恢复并添加信任，或在 GitHub Issues 反馈具体杀软名称与报毒名称以便继续针对性处理。
+
 绿色包目录结构：
 ```text
 RedactKit/
@@ -94,7 +106,7 @@ python run_dev.py
 # 源码模式
 python run_dev.py --cli 文件1.pdf 文件夹A -o D:\脱敏输出 --preset legal --mode smart
 
-# 打包后的绿色 exe 同样支持 --cli（自动 AttachConsole 输出日志）
+# 打包后的绿色 exe 同样支持 --cli（不占用控制台窗口，完成后在输出目录生成 CSV 报告）
 RedactKit.exe --cli 输入目录 -o 输出目录 --preset legal
 ```
 可选参数：`--preset {general,legal,finance,medical}`、`--mode {smart,mask,structured,custom}`、`--words 敏感词.txt`、`--seals`。

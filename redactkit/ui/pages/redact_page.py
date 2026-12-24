@@ -493,8 +493,8 @@ class RedactPage(QWidget):
         elif chosen == act_open_src:
             for i in self.table.selectedIndexes():
                 t = self.table_items_view[i.row()]
-                if os.path.exists(t.src):
-                    subprocess.Popen(["explorer", "/select,", str(t.src)])
+                if os.path.exists(t.src.parent):
+                    os.startfile(str(t.src.parent))
                 break
 
     def _on_run_clicked(self):

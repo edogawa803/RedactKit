@@ -25,19 +25,10 @@ def check_icon_url() -> str:
     return asset_url("check.png")
 
 
-def _attach_console_for_cli() -> None:
-    if getattr(sys, "frozen", False):
-        import ctypes
-        if ctypes.windll.kernel32.AttachConsole(-1):
-            sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
-            sys.stderr = open("CONOUT$", "w", encoding="utf-8", buffering=1)
-
-
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     # CLI 无头模式（用于自动化测试与脚本调用）：python -m redactkit --cli 输入1 输入2 -o 输出目录 --preset legal
     if "--cli" in argv:
-        _attach_console_for_cli()
         from .cli import run_cli
         return run_cli(argv)
 
