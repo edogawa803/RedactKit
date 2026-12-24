@@ -1,0 +1,40 @@
+RedactKit 第三方组件许可证说明 (Third-Party Notices)
+=====================================================
+
+本项目基于开源生态构建，感谢以下项目与模型作者。
+
+1. DataInfra-RedactionEverything (https://github.com/ttttccxxui/DataInfra-RedactionEverything)
+   - 许可证：MIT License (Copyright (c) 2026 TracyWang95)
+   - 使用内容：行业 Schema 标签体系（entity_types / presets）、HaS Text NER 提示词模板、替换策略（SMART / MASK / STRUCTURED）与 OpenCV 红章检测设计思路。
+   - 原仓库 MIT LICENSE 全文见本项目 LICENSE 文件。
+   - 注意：上游 README 提示，上游完整 GPU 方案中的部分第三方组件有独立许可（如 LocateAnything-3B 权重为 NVIDIA 非商用许可、PyMuPDF 为 AGPL-3.0）。本软件默认离线模式不内置 LocateAnything 权重。
+
+2. HaS_Text_0209_0.6B (https://huggingface.co/xuanwulab/HaS_Text_0209_0.6B)
+   - 许可证：MIT License
+   - 说明：仅当用户在“引擎与模型”页主动启用并连接外部已部署的 HaS vLLM 服务时调用；本软件不分发该模型权重。
+
+3. PyMuPDF / MuPDF (https://github.com/pymupdf/PyMuPDF)
+   - 许可证：AGPL-3.0（Artifex 另售商业许可）。
+   - 用途：PDF 文本解析、redaction annotations 物理脱敏、扫描页渲染。
+   - 商业闭源分发提示：若将本软件打包二进制用于闭源商业交付，请自行履行 AGPL-3.0 义务或向 Artifex 购买商业许可。
+
+4. RapidOCR / rapidocr-onnxruntime 与 PP-OCR 模型 (https://github.com/RapidAI/RapidOCR, https://github.com/PaddlePaddle/PaddleOCR)
+   - 许可证：Apache-2.0
+   - 用途：本地图片与扫描 PDF 的文字检测与识别（ONNX Runtime 推理）。
+
+5. ONNX Runtime (https://github.com/microsoft/onnxruntime)
+   - 许可证：MIT License
+
+6. PySide6 / Qt for Python (https://www.qt.io)
+   - 许可证：LGPL-3.0 / GPL-3.0 / Commercial
+   - 动态链接使用 Qt 库，用户可替换 Qt 动态库以满足 LGPL 要求。
+
+7. python-docx / openpyxl
+   - python-docx: MIT License
+   - openpyxl: MIT License
+
+8. OpenCV (opencv-python)
+   - 许可证：Apache-2.0
+
+9. Pillow
+   - 许可证：HPND (MIT-CMU)

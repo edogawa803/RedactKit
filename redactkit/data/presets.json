@@ -1,0 +1,97 @@
+[
+  {
+    "id": "general",
+    "name": "通用（默认）",
+    "description": "人物、证件、电话、邮箱、地址、银行卡、机构等通用集",
+    "types": [
+      "PERSON",
+      "ID_CARD",
+      "PASSPORT",
+      "PHONE",
+      "EMAIL",
+      "ADDRESS",
+      "BANK_CARD",
+      "AMOUNT",
+      "INSTITUTION_NAME",
+      "CREDIT_CODE",
+      "DATE",
+      "LEGAL_CASE_ID"
+    ],
+    "visual_seal": false
+  },
+  {
+    "id": "legal",
+    "name": "法律诉讼",
+    "description": "当事人、代理人、法院、案号、合同与法律文书字段",
+    "types": [
+      "PERSON",
+      "ID_CARD",
+      "PASSPORT",
+      "PHONE",
+      "EMAIL",
+      "ADDRESS",
+      "BANK_CARD",
+      "INSTITUTION_NAME",
+      "DATE",
+      "LEGAL_CASE_ID",
+      "CASE_NUMBER",
+      "CREDIT_CODE",
+      "AMOUNT",
+      "CONTRACT_NO",
+      "DOCUMENT_NUMBER",
+      "LEGAL_CLAIM"
+    ],
+    "visual_seal": true
+  },
+  {
+    "id": "finance",
+    "name": "金融财务",
+    "description": "账户、卡号、交易、金额、机构与客户金融业务数据",
+    "types": [
+      "PERSON",
+      "ID_CARD",
+      "PASSPORT",
+      "PHONE",
+      "EMAIL",
+      "ADDRESS",
+      "BANK_CARD",
+      "BANK_ACCOUNT",
+      "BANK_NAME",
+      "AMOUNT",
+      "INSTITUTION_NAME",
+      "DATE",
+      "FIN_CUSTOMER_ID",
+      "FIN_TRANSACTION_ID",
+      "FIN_MERCHANT_ID",
+      "CREDIT_CODE"
+    ],
+    "visual_seal": false
+  },
+  {
+    "id": "medical",
+    "name": "医疗健康",
+    "description": "患者信息、证件、病历号/住院号、科室与诊疗日期",
+    "types": [
+      "PERSON",
+      "ID_CARD",
+      "PASSPORT",
+      "SOCIAL_SECURITY",
+      "PHONE",
+      "EMAIL",
+      "ADDRESS",
+      "BANK_CARD",
+      "INSTITUTION_NAME",
+      "DATE",
+      "BIRTH_DATE",
+      "TIME",
+      "AGE",
+      "GENDER",
+      "MED_RECORD_ID",
+      "REGISTRATION_NO",
+      "INPATIENT_NO",
+      "MED_DEPARTMENT",
+      "MED_DIAGNOSIS"
+    ],
+    "visual_seal": false
+  }
+]
