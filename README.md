@@ -2,6 +2,14 @@
 
 基于 **[DataInfra-RedactionEverything](https://github.com/ttttccxxui/DataInfra-RedactionEverything)** 的 Schema 标签体系与替换策略设计的 Windows 桌面批量脱敏工具。采用 **PySide6** 构建 **Kimi Code 风格深色 UI**，打包为**免安装绿色软件**：解压即用、不写注册表、配置随文件夹携带、原始文件只读不改。
 
+> ## 直接下载绿色免安装版（含 `RedactKit.exe`，无需编译）
+>
+> **下载地址：[RedactKit_Portable_v1.0.1_win64.zip（点击直接下载，155 MB）](https://github.com/edogawa803/RedactKit/releases/download/v1.0.1/RedactKit_Portable_v1.0.1_win64.zip)**
+>
+> - **请勿**点击页面右侧绿色按钮 **`Code → Download ZIP`**，也**请勿**在 Releases 页底部下载 **`Source code (zip)`**——那些是**源代码包**，只有 `.py` 文件、**不含 exe**。
+> - 正确文件下载后解压，打开里面的 `RedactKit` 文件夹，第一层就能看到 **`RedactKit.exe`**，双击即可运行。
+> - 更多版本见 [Releases 发布页](https://github.com/edogawa803/RedactKit/releases)。
+
 > 上游 RedactionEverything 完整方案需要 WSL + NVIDIA 16GB 显存 + vLLM / PaddleOCR / LocateAnything-3B 多模型栈。
 > RedactKit 的目标是让普通 Windows 办公电脑**开箱即用完成批量文件脱敏**：
 > - **默认离线开箱即用**：内置高精度中文规则库 + 内置 RapidOCR（ONNX）模型 + OpenCV 红章检测，无 GPU 也能跑。
