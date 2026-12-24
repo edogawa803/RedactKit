@@ -100,7 +100,7 @@ def _migrate_old_ai_settings(cfg: dict) -> None:
         if vm in ("", "deepseek-chat", "deepseek-reasoner"):
             cfg["ai_vision_model"] = "deepseek-flash"
     elif "moonshot" in url or "kimi" in url:
-        if m == "" or m.startswith("kimi-k2"):
+        if m == "" or m.startswith("kimi-k2") or m in ("moonshot-v1-8k", "moonshot-v1-auto"):
             cfg["ai_model"] = info.get("default_model", "kimi-k3")
         if vm == "" or vm.startswith("kimi-k2"):
             cfg["ai_vision_model"] = info.get("default_vision", "kimi-k3")

@@ -2,13 +2,16 @@
 
 > ## 直接下载绿色免安装版（含 `小海脱敏助手.exe`，无需 Python 环境）
 >
-> **[点击下载：XiaoHaiRedact_Portable_v1.1.1_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.1.1/XiaoHaiRedact_Portable_v1.1.1_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
+> **[点击下载：XiaoHaiRedact_Portable_v1.2.0_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.2.0/XiaoHaiRedact_Portable_v1.2.0_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
 >
 > - **请勿**点击仓库页右侧 `Code → Download ZIP`，也**不要**下载 Releases 页底部的 `Source code (zip)`——那些是**源代码包**，不含 exe。
 > - 解压后打开 `小海脱敏助手` 文件夹，第一层即可看到 **`小海脱敏助手.exe`**，双击运行（exe 需与同目录 `_internal` 放在一起）。
 > - 所有 Releases 见 [发布页](https://github.com/edogawa803/RedactKit/releases)。
 
-> **v1.1.1 修复说明**：修复了 v1.1.0 点击“开始批量脱敏”“测试 AI 连接”时因内部属性名笔误导致静默报错无反应的问题；同时更新了各平台现行模型默认值（DeepSeek 官方已于 2026-07 停用 `deepseek-chat`，现用 `deepseek-flash`；Kimi K2 系列即将下线，默认用 `kimi-k3`），新增批次级 AI 故障熔断与逐页实时进度显示。
+> **v1.2.0 更新说明**：
+> 1. **启动优先询问是否接入 AI API**：打开软件立即弹出选择窗（接入 AI API / 纯本地离线模式 / 保持当前设置直接进入）；选“接入 AI API”自动跳到「接入 AI」页并定位到 Key 输入框。
+> 2. **界面大幅做减法**：只保留必要可选项。「接入 AI」页只留服务商、Base URL、Key、已默认配好的文本/视觉模型、「一键接入 AI」按钮和一个可选视觉开关，其余超时/代理/HaS/印章/人脸等参数收进默认折叠的「高级设置」；「批量脱敏」页输出卡只留输出目录，命名/报告选项默认折叠；「识别规则」标签页从 5 个精简到 3 个（识别范围、补充敏感词/指定替换、高级规则）。
+> 3. **修复 Key 保存报错并接入 AI 三步流程**：修复了填写 API Key 后报错 `Objects of type 'bytes' can not be converted to Unicode.` 的问题（`win32cred.CredWrite` 需传 `str`），实测非空 Key 写入读取通过且 Key 保存失败也不阻塞脱敏。侧边栏「接入 AI」页三步：选服务商（默认 `kimi-k3`、`deepseek-flash`、`gpt-4o-mini`）→ 填 Key → 点「一键接入 AI」自动开启识别并测试。
 
 本软件基于 **[DataInfra-RedactionEverything](https://github.com/ttttccxxui/DataInfra-RedactionEverything)** 的 Schema 标签体系与替换策略设计，采用 **PySide6** 构建 **Kimi Code 风格深色界面**，打包为 **Windows 绿色免安装程序**（不写注册表、配置随目录携带、原始文件只读不改）。
 
@@ -16,13 +19,17 @@
 
 ## 界面预览
 
-| 批量脱敏主页 | 复核与原文对照预览 |
+| 启动优先询问是否接入 AI | 批量脱敏主页（精简折叠） |
 |---|---|
-| ![批量脱敏](docs/images/screenshot_redact.png) | ![复核预览](docs/images/screenshot_review.png) |
+| ![启动选择 AI](docs/images/screenshot_startup.png) | ![批量脱敏](docs/images/screenshot_redact.png) |
 
-| AI 模型接口配置 | 开源协议与模型许可声明 |
+| 复核与原文对照预览 | 接入 AI 三步页（高级参数默认折叠） |
 |---|---|
-| ![AI 配置](docs/images/screenshot_engine.png) | ![许可声明](docs/images/screenshot_license.png) |
+| ![复核预览](docs/images/screenshot_review.png) | ![接入 AI](docs/images/screenshot_engine.png) |
+
+| 开源协议与模型许可声明 |
+|---|
+| ![许可声明](docs/images/screenshot_license.png) |
 
 ## 一、脱敏工作流与人工复核
 
@@ -62,7 +69,7 @@
 
 ## 三、通用 AI 模型接口（Kimi / DeepSeek / GPT）
 
-在「引擎与模型」页顶部配置，采用 **OpenAI 兼容协议**（`POST {base_url}/chat/completions`）：
+点击左侧「**接入 AI**」页，按页面提示三步操作（选服务商自动填模型 → 填 API Key → 点「一键接入 AI」自动开启识别并测试），采用 **OpenAI 兼容协议**（`POST {base_url}/chat/completions`）：
 
 | 服务商预设 | 默认 Base URL | 默认文本模型 | 默认视觉模型 | 说明 |
 |---|---|---|---|---|
@@ -166,7 +173,7 @@ RedactKit/
 │   │   ├── ocr_engine.py       # 线程本地 PP-OCRv4、红墨抑制、红蓝印章、YuNet、二维码
 │   │   └── handlers/           # OCR 子框精修与各格式辅助处理
 │   └── ui/
-│       ├── pages/              # 批量脱敏、识别规则、引擎与模型、运行日志
+│       ├── pages/              # 批量脱敏、识别规则、接入 AI、运行日志
 │       ├── review_dialog.py    # 复核清单 + 补漏定位 + 原文/脱敏并排预览
 │       ├── license_dialog.py   # 开源协议与模型许可查看器
 │       ├── main_window.py      # 主窗口与后台线程调度

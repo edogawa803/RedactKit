@@ -12,6 +12,7 @@ from ...core.ai_client import AI_PROVIDERS, AIClient, load_api_key, save_api_key
 from ...core.has_client import HaSClient
 from ...core.schemas import is_local_or_private_url
 from ...core.settings import ai_config_signature, portable_root
+from ..widgets import CollapsibleCard
 from ..theme import ACCENT, DANGER, SUCCESS, TEXT, TEXT_SEC, WARN
 
 
@@ -48,17 +49,17 @@ class EnginePage(QWidget):
 
         header = QHBoxLayout()
         tcol = QVBoxLayout()
-        t = QLabel("引擎与模型")
+        t = QLabel("接入 AI")
         t.setObjectName("pageTitle")
-        s = QLabel("默认本地离线规则与 OCR；开启 AI 后自动检测接口连通状态，文本与视觉模型均有默认值")
+        s = QLabel("填入大模型 API 后一键接入：由 AI 驱动敏感信息识别，本地规则与离线 OCR 作为补充兜底")
         s.setObjectName("pageSub")
         tcol.addWidget(t)
         tcol.addWidget(s)
         header.addLayout(tcol)
         header.addStretch(1)
-        b_save = QPushButton("保存引擎设置并检测")
+        b_save = QPushButton("保存并一键接入 AI")
         b_save.setObjectName("primaryBtn")
-        b_save.clicked.connect(self._save)
+        b_save.clicked.connect(self._connect_ai)
         header.addWidget(b_save)
         outer.addLayout(header)
 
@@ -67,17 +68,18 @@ class EnginePage(QWidget):
         lay.setContentsMargins(0, 0, 8, 0)
         lay.setSpacing(12)
 
-        # ---- AI API Card ----
-        c_ai, l_ai = self._card("AI 模型接口（OpenAI 兼容：Kimi / DeepSeek / GPT / 内网模型）")
+        # ---- AI API Card（接入 AI 主流程） ----
+        c_ai, l_ai = self._card("接入 AI 大模型（Kimi / DeepSeek / GPT / 内网兼容接口）")
 
-        # 大号连接状态横幅
-        self.ai_link_banner = QLabel("○ 当前未启用 AI 接口，使用本地离线引擎")
+        self.ai_link_banner = QLabel("○ 当前未接入 AI，正在使用本地离线规则 + OCR")
         self.ai_link_banner.setWordWrap(True)
         self.ai_link_banner.setStyleSheet(self._banner_style("neutral"))
         l_ai.addWidget(self.ai_link_banner)
 
         prow = QHBoxLayout()
-        prow.addWidget(QLabel("服务商预设"))
+        step1 = QLabel("第 1 步 · 选服务商")
+        step1.setStyleSheet(f"color: {ACCENT}; font-weight: 700;")
+        prow.addWidget(step1)
         self.ai_provider = QComboBox()
         for pid, info in AI_PROVIDERS.items():
             self.ai_provider.addItem(info["name"], pid)
@@ -93,6 +95,10 @@ class EnginePage(QWidget):
         self.ai_hint_label.setObjectName("mutedLabel")
         self.ai_hint_label.setWordWrap(True)
         l_ai.addWidget(self.ai_hint_label)
+
+        step2_lbl = QLabel("第 2 步 · 填 API Key（模型已按服务商自动配好默认值，可改）")
+        step2_lbl.setStyleSheet(f"color: {ACCENT}; font-weight: 700; margin-top: 6px;")
+        l_ai.addWidget(step2_lbl)
 
         url_row = QHBoxLayout()
         url_row.addWidget(QLabel("Base URL"))
@@ -158,55 +164,86 @@ class EnginePage(QWidget):
         btn_row.addWidget(self.ai_status, 1)
         l_ai.addLayout(btn_row)
 
-        toggles1 = QHBoxLayout()
-        self.chk_use_ai_text = QCheckBox("启用 AI 文本语义 NER")
-        self.chk_use_ai_vision = QCheckBox("启用 AI 视觉定位")
-        self.chk_use_ai_text.toggled.connect(self._on_ai_toggle)
-        self.chk_use_ai_vision.toggled.connect(self._on_ai_toggle)
-        toggles1.addWidget(self.chk_use_ai_text)
-        toggles1.addWidget(self.chk_use_ai_vision)
-        toggles1.addStretch(1)
-        l_ai.addLayout(toggles1)
+        # 第 3 步：一键接入
+        step3_row = QHBoxLayout()
+        step3_row.setSpacing(12)
+        step3_lbl = QLabel("第 3 步 ·")
+        step3_lbl.setStyleSheet(f"color: {ACCENT}; font-weight: 700;")
+        step3_row.addWidget(step3_lbl)
+        self.btn_connect_ai = QPushButton("一键接入 AI（自动开启识别并测试）")
+        self.btn_connect_ai.setObjectName("primaryBtn")
+        self.btn_connect_ai.setMinimumHeight(44)
+        self.btn_connect_ai.setStyleSheet("font-size: 14px; font-weight: 700; padding: 10px 24px;")
+        self.btn_connect_ai.clicked.connect(self._connect_ai)
+        step3_row.addWidget(self.btn_connect_ai)
 
-        toggles2 = QHBoxLayout()
+        self.btn_local_only = QPushButton("切换为纯本地离线模式")
+        self.btn_local_only.setObjectName("ghostBtn")
+        self.btn_local_only.setMinimumHeight(44)
+        self.btn_local_only.clicked.connect(self._use_local_only)
+        step3_row.addWidget(self.btn_local_only)
+        step3_row.addStretch(1)
+        l_ai.addLayout(step3_row)
+
+        step3_note = QLabel("点击「一键接入 AI」会自动保存 Key、开启 AI 文本语义识别（本地规则同时开启作为兜底）、记住云端使用授权并立即测试连接。")
+        step3_note.setObjectName("mutedLabel")
+        step3_note.setWordWrap(True)
+        step3_note.setStyleSheet("font-size: 11px; color: #8A95AC;")
+        l_ai.addWidget(step3_note)
+
+        # 主界面只保留一个必要可选项：是否同时识别图片里的视觉目标；其余全部收进折叠高级区
+        self.chk_use_ai_text = QCheckBox("启用 AI 文本语义识别")
+        self.chk_use_ai_text.setVisible(False)  # 由「一键接入 AI」与服务商配置直接控制，减少客户勾选项
+        self.chk_use_ai_text.toggled.connect(self._on_ai_toggle)
+
+        self.chk_use_ai_vision = QCheckBox("同时启用 AI 视觉目标识别（识别人脸、手写签名等，需视觉模型支持，按量计费）")
+        self.chk_use_ai_vision.toggled.connect(self._on_ai_toggle)
+        l_ai.addWidget(self.chk_use_ai_vision)
+
+        self.ai_privacy_label = QLabel()
+        self.ai_privacy_label.setWordWrap(True)
+        l_ai.addWidget(self.ai_privacy_label)
+        lay.addWidget(c_ai)
+
+        # ---- 默认折叠的高级参数与本地选项 ----
+        adv_widget = QWidget()
+        adv_w_lay = QVBoxLayout(adv_widget)
+        adv_w_lay.setContentsMargins(4, 4, 4, 4)
+        adv_w_lay.setSpacing(12)
+
+        adv_ai_card, aai = self._card("AI 高级参数")
         self.chk_ai_vision_all_pdf = QCheckBox("AI 视觉同时处理所有 PDF 页面（默认仅图片与扫描页，开启会增加费用）")
         self.chk_ai_use_proxy = QCheckBox("访问 API 走系统代理")
-        toggles2.addWidget(self.chk_ai_vision_all_pdf)
-        toggles2.addWidget(self.chk_ai_use_proxy)
-        toggles2.addStretch(1)
-        l_ai.addLayout(toggles2)
+        self.chk_ai_consent = QCheckBox("我知晓并同意向所配置的 AI API 发送未脱敏原文文本/图片")
+        aai.addWidget(self.chk_ai_vision_all_pdf)
+        r_t2 = QHBoxLayout()
+        r_t2.addWidget(self.chk_ai_use_proxy)
+        r_t2.addWidget(self.chk_ai_consent)
+        r_t2.addStretch(1)
+        aai.addLayout(r_t2)
 
         vlabel_row = QHBoxLayout()
-        vlabel_row.addWidget(QLabel("AI 视觉目标标签"))
+        vlabel_row.addWidget(QLabel("AI 视觉标签"))
         self.ai_vision_labels = QLineEdit("人脸,手写签名,身份证,银行卡,二维码")
-        self.ai_vision_labels.setPlaceholderText("用逗号分隔，可填任意自定义视觉类别")
         vlabel_row.addWidget(self.ai_vision_labels, 1)
-        l_ai.addLayout(vlabel_row)
+        aai.addLayout(vlabel_row)
 
         adv_row = QHBoxLayout()
-        adv_row.addWidget(QLabel("请求超时(秒)"))
+        adv_row.addWidget(QLabel("超时(秒)"))
         self.ai_timeout = QSpinBox()
         self.ai_timeout.setRange(10, 600)
         self.ai_timeout.setValue(60)
         adv_row.addWidget(self.ai_timeout)
         adv_row.addSpacing(16)
-        adv_row.addWidget(QLabel("文本分块字数"))
+        adv_row.addWidget(QLabel("分块字数"))
         self.ai_chunk_chars = QSpinBox()
         self.ai_chunk_chars.setRange(500, 16000)
         self.ai_chunk_chars.setSingleStep(500)
         self.ai_chunk_chars.setValue(3000)
         adv_row.addWidget(self.ai_chunk_chars)
         adv_row.addStretch(1)
-        l_ai.addLayout(adv_row)
-
-        self.chk_ai_consent = QCheckBox("我知晓并同意向所配置的 AI API 发送未脱敏原文文本/图片（勾选后批量运行时不再弹确认框）")
-        self.chk_ai_consent.setObjectName("mutedLabel")
-        l_ai.addWidget(self.chk_ai_consent)
-
-        self.ai_privacy_label = QLabel()
-        self.ai_privacy_label.setWordWrap(True)
-        l_ai.addWidget(self.ai_privacy_label)
-        lay.addWidget(c_ai)
+        aai.addLayout(adv_row)
+        adv_w_lay.addWidget(adv_ai_card)
 
         # ---- Text NER local/HaS Card ----
         c1, l1 = self._card("本地 / 上游 HaS 文本识别引擎（与 AI API 可叠加）")
@@ -236,10 +273,10 @@ class EnginePage(QWidget):
         hrow.addWidget(self.btn_test_has)
         hrow.addWidget(self.has_status, 1)
         l1.addLayout(hrow)
-        lay.addWidget(c1)
+        adv_w_lay.addWidget(c1)
 
-        # ---- OCR / Vision local Card ----
-        c2, l2 = self._card("扫描件、OCR 与本地视觉识别（全部离线内置）")
+        # ---- OCR / Vision local Card（收入高级折叠面板） ----
+        c2, l2 = self._card("本地扫描件与印章/视觉检测选项")
         self.chk_ocr = QCheckBox("启用 OCR 文字识别（已内置 PP-OCRv4 离线模型，无需联网）")
         self.chk_redact_seals = QCheckBox("红色印章检测与遮盖（OpenCV 颜色与轮廓检测，含骑缝章/边缘章）")
         self.chk_blue_seal = QCheckBox("同时检测蓝色印章")
@@ -272,9 +309,17 @@ class EnginePage(QWidget):
         self.watermark_edit.setPlaceholderText("可选：脱敏后 PDF/图片上的半透明水印，留空不加")
         perf_row.addWidget(self.watermark_edit, 1)
         l2.addLayout(perf_row)
-        lay.addWidget(c2)
+        adv_w_lay.addWidget(c2)
 
-        c3, l3 = self._card("隐私边界与绿色便携说明")
+        self.collapsible_adv = CollapsibleCard(
+            "高级设置与本地识别参数",
+            adv_widget,
+            hint="默认已配好：超时 60s、OCR 开启、印章检测开启；一般无需展开",
+            expanded=False,
+        )
+        lay.addWidget(self.collapsible_adv)
+
+        c3, l3 = self._card("使用说明与隐私提示")
         info = QLabel(
             f"• 配置保存位置：{portable_root() / 'config' / 'settings.json'}（随软件目录携带，不写注册表）\n"
             "• 原始文件只读不改：所有结果写入“输出目录”，同名冲突自动避让。\n"
@@ -550,16 +595,39 @@ class EnginePage(QWidget):
         self.has_status.setStyleSheet(f"color: {SUCCESS if ok else DANGER};")
         self.mw.log(f"HaS 连接测试：{msg}", "INFO" if ok else "WARN")
 
-    def _save(self):
+    def _connect_ai(self):
+        """一键接入：保存 Key 与模型配置 -> 开启 AI 文本识别 -> 记住授权 -> 自动测试并更新状态横幅。"""
+        try:
+            self.chk_use_ai_text.setChecked(True)
+            self.chk_rules.setChecked(True)
+            s = self.mw.settings
+            self.save_to_settings(s)
+            s["ai_privacy_consent"] = True
+            self.chk_ai_consent.setChecked(True)
+            self.mw.save_settings()
+            if hasattr(self.mw, "refresh_ai_status"):
+                self.mw.refresh_ai_status()
+            self.mw.log(
+                f"一键接入 AI：{self.ai_provider.currentText()} | 文本模型 {s.get('ai_model')} | 已开启 AI 文本识别（本地规则兜底同时开启）",
+                "INFO",
+            )
+            self._test_ai(target="auto")
+        except Exception as exc:
+            self.mw.log(f"一键接入 AI 异常：{exc}", "ERROR")
+            self.set_link_banner("err", f"✕ 接入过程出现异常：{exc}\n（已保留本地离线引擎，不影响本地脱敏使用）")
+
+    def _use_local_only(self):
+        self.chk_use_ai_text.setChecked(False)
+        self.chk_use_ai_vision.setChecked(False)
         self.save_to_settings(self.mw.settings)
         self.mw.save_settings()
-        self.save_api_key_current()
-        self.mw.log("引擎设置已保存")
-        ai_on = self.chk_use_ai_text.isChecked() or self.chk_use_ai_vision.isChecked()
-        if ai_on:
-            self._test_ai(target="auto")
-        else:
-            self._mark_unverified("AI 未启用")
+        self.set_link_banner("neutral", "○ 已切换为纯本地离线模式（规则 + PP-OCRv4 + 本地视觉检测，不调用任何外部 AI）")
+        self.mw.log("已切换为纯本地离线脱敏模式")
+        if hasattr(self.mw, "refresh_ai_status"):
+            self.mw.refresh_ai_status()
+
+    def _save(self):
+        self._connect_ai()
 
     # ---- settings load / save ----
     def load_from_settings(self, s: dict):

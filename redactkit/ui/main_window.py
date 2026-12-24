@@ -23,6 +23,7 @@ from .pages.redact_page import RedactPage
 from .pages.rules_page import RulesPage
 from .theme import SUCCESS
 from .review_dialog import ReviewDialog
+from .widgets import StartupChoiceDialog
 
 
 class BatchWorker(QThread):
@@ -59,8 +60,9 @@ class BatchWorker(QThread):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, enable_startup_prompt: bool = True):
         super().__init__()
+        self.enable_startup_prompt = enable_startup_prompt
         self.store = SettingsStore()
         self.settings = self.store.dict
         self.worker: BatchWorker | None = None
@@ -114,7 +116,7 @@ class MainWindow(QMainWindow):
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_btns = []
-        for i, label in enumerate(["批量脱敏", "识别规则", "引擎与模型", "运行日志"]):
+        for i, label in enumerate(["批量脱敏", "识别规则", "接入 AI", "运行日志"]):
             btn = QPushButton(label)
             btn.setObjectName("navBtn")
             btn.setCheckable(True)
@@ -180,7 +182,11 @@ class MainWindow(QMainWindow):
         self.engine_page.ai_verified_changed.connect(self._on_ai_verified_changed)
         self._sync_engine_badge()
         self.refresh_ai_status()
-        QTimer.singleShot(800, self.engine_page.schedule_initial_check)
+        self._startup_prompt_shown = False
+        self._startup_dlg = None
+        if self.enable_startup_prompt:
+            QTimer.singleShot(350, self.show_startup_prompt)
+            QTimer.singleShot(1600, self.engine_page.schedule_initial_check)
 
         self.redact_page.start_requested.connect(self.start_batch)
         self.redact_page.stop_requested.connect(self.stop_batch)
@@ -245,6 +251,31 @@ class MainWindow(QMainWindow):
         self.nav_btns[index].setChecked(True)
         self._sync_engine_badge()
 
+    def show_startup_prompt(self, force: bool = False):
+        if self._startup_prompt_shown and not force:
+            return
+        self._startup_prompt_shown = True
+        dlg = StartupChoiceDialog(self)
+        dlg.choice_made.connect(self._on_startup_choice)
+        self._startup_dlg = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _on_startup_choice(self, choice: str):
+        self._startup_dlg = None
+        if choice == "ai":
+            self.switch_page(2)
+            if not self.settings.get("ai_verified"):
+                self.engine_page.set_link_banner("run", "请按下面三步操作：① 选服务商（默认模型已配好）→ ② 粘贴 API Key → ③ 点「一键接入 AI」")
+            self.engine_page.ai_api_key.setFocus()
+            self.engine_page.ai_api_key.selectAll()
+        elif choice == "local":
+            self.engine_page._use_local_only()
+            self.switch_page(0)
+        else:
+            self.refresh_ai_status()
+
     def open_license_dialog(self):
         if self.license_dialog is not None:
             self.license_dialog.show()
@@ -289,7 +320,7 @@ class MainWindow(QMainWindow):
             if ai_vis:
                 tags.append(f"AI视觉({s.get('ai_vision_model') or s.get('ai_model')})")
             self.redact_page.set_mode_banner(
-                f"当前识别引擎：已勾选 {' + '.join(tags)}，但尚未确认连通 — 可去「引擎与模型」测试；若接口不通会自动回退本地离线引擎完成",
+                f"当前识别引擎：已勾选 {' + '.join(tags)}，但尚未确认连通 — 可去「接入 AI」页一键接入/测试；若接口不通会自动回退本地离线引擎完成",
                 "warn",
             )
             self.engine_dot_label.setText("● AI 已勾选（待验证/将自动回退）")

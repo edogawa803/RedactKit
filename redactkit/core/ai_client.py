@@ -17,7 +17,7 @@ AI_PROVIDERS = {
         "default_vision": "kimi-k3",
         "text_models": ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"],
         "vision_models": ["kimi-k3", "kimi-k3.1-pro"],
-        "hint": "已默认填好文本模型 kimi-k3 与视觉模型 kimi-k3（均支持图像）。填入平台 API Key 后点“测试文本 / 测试视觉”或开启开关即可自动检测。",
+        "hint": "已自动配好文本模型 kimi-k3 与视觉模型 kimi-k3。只需在第 2 步粘贴 API Key，再点第 3 步「一键接入 AI」即可。",
     },
     "deepseek": {
         "name": "DeepSeek",
@@ -53,44 +53,68 @@ def _cred_target(provider_id: str) -> str:
     return f"RedactKit/AI_API_Key/{provider_id or 'custom'}"
 
 
-def save_api_key(provider_id: str, api_key: str) -> None:
-    """将 API Key 写入 Windows 凭据管理器，不写入明文 JSON 配置。"""
-    import win32cred
+_MEM_KEY_CACHE: dict[str, str] = {}
 
-    target = _cred_target(provider_id)
+
+def save_api_key(provider_id: str, api_key: str) -> bool:
+    """将 API Key 写入 Windows 凭据管理器（str 传入，pywin32 内部转 UTF-16LE）；失败也不抛异常阻塞程序。"""
+    pid = provider_id or "custom"
     key = (api_key or "").strip()
-    if not key:
-        try:
-            win32cred.CredDelete(target, win32cred.CRED_TYPE_GENERIC, 0)
-        except Exception:
-            pass
-        return
-    blob = key.encode("utf-16-le")
-    cred = {
-        "Type": win32cred.CRED_TYPE_GENERIC,
-        "TargetName": target,
-        "UserName": "RedactKit",
-        "CredentialBlob": blob,
-        "Comment": "RedactKit AI API Key",
-        "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
-    }
-    win32cred.CredWrite(cred, 0)
+    if key:
+        _MEM_KEY_CACHE[pid] = key
+    else:
+        _MEM_KEY_CACHE.pop(pid, None)
 
-
-def load_api_key(provider_id: str) -> str:
     try:
         import win32cred
 
-        cred = win32cred.CredRead(_cred_target(provider_id), win32cred.CRED_TYPE_GENERIC)
-        raw = cred.get("CredentialBlob", b"")
-        for enc in ("utf-16-le", "utf-8"):
+        target = _cred_target(pid)
+        if not key:
             try:
-                return raw.decode(enc).rstrip("\x00")
-            except UnicodeDecodeError:
-                continue
+                win32cred.CredDelete(target, win32cred.CRED_TYPE_GENERIC, 0)
+            except Exception:
+                pass
+            return True
+        cred = {
+            "Type": win32cred.CRED_TYPE_GENERIC,
+            "TargetName": target,
+            "UserName": "RedactKit",
+            "CredentialBlob": key,  # 必须传 str；传 bytes 会报 Objects of type 'bytes' can not be converted to Unicode
+            "Comment": "XiaoHaiRedact AI API Key",
+            "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
+        }
+        win32cred.CredWrite(cred, 0)
+        return True
+    except Exception:
+        return False
+
+
+def load_api_key(provider_id: str) -> str:
+    pid = provider_id or "custom"
+    if pid in _MEM_KEY_CACHE:
+        return _MEM_KEY_CACHE[pid]
+    try:
+        import win32cred
+
+        cred = win32cred.CredRead(_cred_target(pid), win32cred.CRED_TYPE_GENERIC)
+        raw = cred.get("CredentialBlob", b"")
+        if isinstance(raw, str):
+            val = raw.rstrip("\x00")
+        elif isinstance(raw, (bytes, bytearray)):
+            val = ""
+            for enc in ("utf-16-le", "utf-8"):
+                try:
+                    val = bytes(raw).decode(enc).rstrip("\x00")
+                    break
+                except UnicodeDecodeError:
+                    continue
+        else:
+            val = ""
+        if val:
+            _MEM_KEY_CACHE[pid] = val
+        return val
     except Exception:
         return ""
-    return ""
 
 
 def extract_json_object(raw: str) -> dict | list | None:

@@ -132,7 +132,10 @@ class RulesPage(QWidget):
         i_lay.addLayout(row2)
         self.chk_pdf_label = QCheckBox("文本型 PDF 使用浅色底+标签样式")
         i_lay.addWidget(self.chk_pdf_label)
-        left_col.addWidget(img_card)
+        from ..widgets import CollapsibleCard
+        img_fold = CollapsibleCard("图像遮盖样式", img_card, hint="默认纯色填充", expanded=False)
+        img_fold.setStyleSheet("QFrame#card { background: transparent; border: none; }")
+        left_col.addWidget(img_fold)
         left_col.addStretch(1)
 
         left_scroll = QScrollArea()
@@ -147,11 +150,9 @@ class RulesPage(QWidget):
 
         # Right: tabs
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_schema_tab(), "Schema 识别项")
-        self.tabs.addTab(self._build_words_tab(), "自定义敏感词库")
-        self.tabs.addTab(self._build_regex_tab(), "自定义正则规则")
-        self.tabs.addTab(self._build_custom_sem_tab(), "固定替换与自定义标签")
-        self.tabs.addTab(self._build_tag_tpl_tab(), "标签模板自定义")
+        self.tabs.addTab(self._build_schema_tab(), "识别范围（预设 / 勾选）")
+        self.tabs.addTab(self._build_simple_supplement_tab(), "补充敏感词 / 指定替换")
+        self.tabs.addTab(self._build_advanced_rules_tab(), "高级规则（正则 / 语义 / 模板）")
         body.addWidget(self.tabs, 1)
         root.addLayout(body, 1)
 
@@ -292,25 +293,55 @@ class RulesPage(QWidget):
         lay.addWidget(test_box)
         return w
 
-    def _build_custom_sem_tab(self) -> QWidget:
+    def _build_simple_supplement_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
 
-        top_box = QFrame()
-        top_box.setObjectName("card")
-        tl = QVBoxLayout(top_box)
-        tl.setContentsMargins(12, 10, 12, 10)
-        t1 = QLabel("固定替换映射（指定词 A → 固定替换为 B，最高优先级）")
+        # 上半部分：最常见的补充敏感词
+        top = QFrame()
+        top.setObjectName("card")
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(14, 12, 14, 12)
+        t1 = QLabel("1. 补充敏感词（最常用的补充脱敏方式：每行一个词，自动强制隐去）")
         t1.setObjectName("cardTitle")
+        tip1 = QLabel("适合补充特定当事人小名/绰号、项目代号、内部编号前缀等。与上方识别范围叠加生效。")
+        tip1.setObjectName("mutedLabel")
+        self.words_edit = QPlainTextEdit()
+        self.words_edit.setPlaceholderText("例如：\n星辰机密计划\n内部代号甲")
+        wb = QHBoxLayout()
+        b_imp = QPushButton("从 txt 导入")
+        b_exp = QPushButton("导出词库")
+        b_clr = QPushButton("清空")
+        for b in (b_imp, b_exp, b_clr):
+            b.setObjectName("ghostBtn")
+        b_imp.clicked.connect(self._import_words)
+        b_exp.clicked.connect(self._export_words)
+        b_clr.clicked.connect(self.words_edit.clear)
+        wb.addWidget(b_imp)
+        wb.addWidget(b_exp)
+        wb.addWidget(b_clr)
+        wb.addStretch(1)
+        tl.addWidget(t1)
+        tl.addWidget(tip1)
+        tl.addWidget(self.words_edit, 1)
+        tl.addLayout(wb)
+        lay.addWidget(top, 1)
+
+        # 下半部分：指定替换映射
+        bot = QFrame()
+        bot.setObjectName("card")
+        bl = QVBoxLayout(bot)
+        bl.setContentsMargins(14, 12, 14, 12)
+        t2 = QLabel("2. 指定固定替换（可选：把词 A 统一替换成指定文字 B）")
+        t2.setObjectName("cardTitle")
         self.repl_map_table = QTableWidget(0, 2)
         self.repl_map_table.setHorizontalHeaderLabels(["原文中的敏感词（精确匹配）", "固定替换为"])
         self.repl_map_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.repl_map_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.repl_map_table.setMinimumHeight(120)
         rb = QHBoxLayout()
-        b_add = QPushButton("＋ 添加映射")
+        b_add = QPushButton("＋ 添加一行")
         b_del = QPushButton("删除选中行")
         self._btn_del_pair = b_del
         b_del.setObjectName("ghostBtn")
@@ -319,23 +350,30 @@ class RulesPage(QWidget):
         rb.addWidget(b_add)
         rb.addWidget(b_del)
         rb.addStretch(1)
-        tl.addWidget(t1)
-        tl.addWidget(self.repl_map_table)
-        tl.addLayout(rb)
-        lay.addWidget(top_box)
+        bl.addWidget(t2)
+        bl.addWidget(self.repl_map_table, 1)
+        bl.addLayout(rb)
+        lay.addWidget(bot, 1)
+        return w
 
-        bot_box = QFrame()
-        bot_box.setObjectName("card")
-        bl = QVBoxLayout(bot_box)
-        bl.setContentsMargins(12, 10, 12, 10)
-        t2 = QLabel("自定义语义标签（用于 AI NER 或 HaS 语义识别，可填写判定说明引导模型）")
-        t2.setObjectName("cardTitle")
+    def _build_advanced_rules_tab(self) -> QWidget:
+        lay = QVBoxLayout()
+        lay.setSpacing(10)
+
+        # 高级语义标签卡片
+        sem_card = QFrame()
+        sem_card.setObjectName("card")
+        sl = QVBoxLayout(sem_card)
+        sl.setContentsMargins(12, 10, 12, 10)
+        st = QLabel("自定义语义标签（告诉 AI / HaS 还要识别哪些抽象概念）")
+        st.setObjectName("cardTitle")
         self.sem_table = QTableWidget(0, 3)
         self.sem_table.setHorizontalHeaderLabels(["启用", "标签名称（如：商业秘密密级）", "识别说明 / 判定标准"])
         self.sem_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.sem_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.sem_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.sem_table.setMinimumHeight(120)
+        self.sem_table.setMinimumHeight(110)
+        self.sem_table.setMaximumHeight(180)
         sb = QHBoxLayout()
         sb_add = QPushButton("＋ 添加语义标签")
         sb_del = QPushButton("删除选中行")
@@ -345,11 +383,35 @@ class RulesPage(QWidget):
         sb.addWidget(sb_add)
         sb.addWidget(sb_del)
         sb.addStretch(1)
-        bl.addWidget(t2)
-        bl.addWidget(self.sem_table)
-        bl.addLayout(sb)
-        lay.addWidget(bot_box)
-        return w
+        sl.addWidget(st)
+        sl.addWidget(self.sem_table)
+        sl.addLayout(sb)
+        lay.addWidget(sem_card)
+
+        # 正则与标签模板放入折叠面板，进一步减少默认视觉噪音
+        from ..widgets import CollapsibleCard
+        regex_wrap = self._build_regex_tab()
+        tag_wrap = self._build_tag_tpl_tab()
+        lay.addWidget(CollapsibleCard("自定义正则表达式（带超时保护）", regex_wrap, hint="按正则匹配敏感片段，默认折叠", expanded=False))
+        lay.addWidget(CollapsibleCard("结构化标签模板自定义", tag_wrap, hint="修改 <姓名[001]> 这类输出格式，默认折叠", expanded=False))
+        lay.addStretch(1)
+
+        # 内部放进滚动区防止高度不够时挤压
+        container = QWidget()
+        cl = QVBoxLayout(container)
+        cl.setContentsMargins(0, 0, 0, 0)
+        while lay.count():
+            item = lay.takeAt(0)
+            if item.widget():
+                cl.addWidget(item.widget())
+        cl.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.viewport().setStyleSheet("background-color: transparent;")
+        container.setStyleSheet("background-color: transparent;")
+        scroll.setWidget(container)
+        return scroll
 
     def _build_tag_tpl_tab(self) -> QWidget:
         w = QWidget()

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import threading
 import time
 import unittest
@@ -180,7 +182,12 @@ class FixTests(unittest.TestCase):
 
     def test_gui_start_batch_button_end_to_end(self):
         """直接实例化 GUI 主窗口并调用“开始批量脱敏”按钮入口方法，验证不卡弹窗且完成任务。"""
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        QMessageBox.exec = lambda self: 0
+        QMessageBox.warning = staticmethod(lambda *a, **k: 0)
+        QMessageBox.information = staticmethod(lambda *a, **k: 0)
+        QMessageBox.critical = staticmethod(lambda *a, **k: 0)
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
         from PySide6.QtCore import QEventLoop, QTimer
         from redactkit.ui.main_window import MainWindow
         from redactkit.core.task_store import TaskStore
@@ -202,7 +209,7 @@ class FixTests(unittest.TestCase):
             mw_mod.TaskStore = lambda: TaskStore(db_path=tmp_p / "t.db")
             win = None
             try:
-                win = MainWindow()
+                win = MainWindow(enable_startup_prompt=False)
                 win.redact_page.workflow_combo.setCurrentIndex(1)  # 一键直接脱敏 direct
                 win.redact_page.output_edit.setText(str(out_dir))
                 win.settings["use_ai_text"] = True

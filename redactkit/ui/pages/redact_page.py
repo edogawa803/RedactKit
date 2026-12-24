@@ -263,7 +263,20 @@ class RedactPage(QWidget):
         row2.addWidget(self.chk_structure)
         row2.addWidget(self.chk_report)
         row2.addStretch(1)
-        out_lay.addLayout(row2)
+        # 命名后缀、子目录与报告选项默认折叠收纳，主界面只保留输出目录一行
+        naming_box = QWidget()
+        nb_lay = QVBoxLayout(naming_box)
+        nb_lay.setContentsMargins(0, 2, 0, 2)
+        nb_lay.addLayout(row2)
+        from ..widgets import CollapsibleCard
+        out_adv = CollapsibleCard(
+            "文件命名与报告选项",
+            naming_box,
+            hint="默认原名后加 _脱敏 · 保留子目录 · 生成 CSV 报告",
+            expanded=False,
+        )
+        out_adv.setStyleSheet("QFrame#card { background: transparent; border: none; }")
+        out_lay.addWidget(out_adv)
         root.addWidget(out_card)
 
         # Bottom run bar
