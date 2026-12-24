@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import csv
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .detector import Detector
 from .handlers import ALL_SUPPORTED_EXTS, process_file
 from .replacer import RedactionContext
 from .schemas import type_label
@@ -15,7 +15,7 @@ from .schemas import type_label
 @dataclass
 class FileTask:
     src: Path
-    rel_dir: Path = Path()  # 相对输出目录的子路径（保留文件夹结构）
+    rel_dir: Path = Path()
     status: str = "待处理"
     hits: int = 0
     by_type: dict[str, int] = field(default_factory=dict)
@@ -23,6 +23,11 @@ class FileTask:
     elapsed: float = 0.0
     error: str = ""
     seals: int = 0
+    plan: dict | None = None
+
+    # 持久化时不需要重复存储 plan（由 TaskStore 单独压缩列保存）
+    def plan_ref(self):
+        return self.plan
 
 
 def collect_files_from_paths(paths: list[str], keep_structure: bool = True) -> list[FileTask]:
@@ -51,7 +56,6 @@ def compute_output_path(task: FileTask, settings: dict) -> Path:
     out_dir = out_root / (task.rel_dir if settings.get("keep_structure", True) else Path())
     suffix = settings.get("suffix_text", "_脱敏") if settings.get("naming_mode", "suffix") == "suffix" else ""
     candidate = out_dir / f"{task.src.stem}{suffix}{task.src.suffix.lower()}"
-    # 若未改后缀且输出目录与源目录相同会覆盖原文件，强制加 _脱敏 保护原件
     try:
         if candidate.resolve() == task.src.resolve():
             candidate = out_dir / f"{task.src.stem}_脱敏{task.src.suffix.lower()}"
@@ -76,7 +80,7 @@ def write_report(out_dir: Path, results: list[FileTask], settings: dict) -> Path
     }
     with open(report_path, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["序号", "原文件路径", "输出文件路径", "状态", "敏感命中总数", "印章遮盖区域数", "命中明细", "脱敏方式", "耗时(秒)", "备注"])
+        writer.writerow(["序号", "原文件路径", "输出文件路径", "状态", "敏感命中总数", "印章/视觉遮盖区域数", "命中明细", "脱敏方式", "耗时(秒)", "备注"])
         for i, r in enumerate(results, 1):
             writer.writerow([
                 i, str(r.src), str(r.out_path or ""), r.status, r.hits, r.seals,
@@ -84,6 +88,176 @@ def write_report(out_dir: Path, results: list[FileTask], settings: dict) -> Path
                 f"{r.elapsed:.2f}", r.error,
             ])
     return report_path
+
+
+def scan_tasks(
+    tasks: list[FileTask],
+    settings: dict,
+    progress_cb=None,
+    task_updated_cb=None,
+    log_cb=None,
+    cancel_event=None,
+    skip_completed_planned: bool = False,
+) -> list[FileTask]:
+    """并发识别阶段：只生成脱敏计划（不写出脱敏文件），供人工复核。"""
+    from .plan_engine import plan_stats, scan_file
+
+    total = len(tasks)
+    if total == 0:
+        return []
+
+    concurrency = max(1, min(4, int(settings.get("scan_concurrency", 2) or 2)))
+    pending = []
+    for t in tasks:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        if skip_completed_planned and t.plan is not None and t.status in ("待复核", "已完成"):
+            continue
+        pending.append(t)
+
+    done_count = 0
+    if log_cb and settings.get("use_ai_text"):
+        log_cb(f"已启用 AI 文本 NER（模型 {settings.get('ai_model')}，并发 {concurrency}）", "INFO")
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = {}
+        for t in pending:
+            if cancel_event is not None and cancel_event.is_set():
+                t.status = "已取消"
+                if task_updated_cb:
+                    task_updated_cb(t)
+                continue
+            t.status = "识别中"
+            t.error = ""
+            t.elapsed = 0.0
+            if task_updated_cb:
+                task_updated_cb(t)
+            t0 = time.time()
+            fut = pool.submit(scan_file, t.src, dict(settings))
+            futures[fut] = (t, t0)
+
+        for fut in as_completed(futures):
+            t, t0 = futures[fut]
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    t.status = "已取消"
+                else:
+                    plan = fut.result()
+                    t.plan = plan
+                    st = plan_stats(plan, settings)
+                    t.hits = st["hits"]
+                    t.by_type = st["by_type"]
+                    t.seals = st["seals"]
+                    t.status = "待复核"
+                    for err in plan.get("errors", [])[:6]:
+                        if log_cb:
+                            log_cb(f"{t.src.name}：{err}", "WARN")
+            except Exception as exc:
+                t.status = "失败"
+                t.error = str(exc)
+                if log_cb:
+                    log_cb(f"识别失败：{t.src.name} -> {exc}", "ERROR")
+
+            t.elapsed = time.time() - t0
+            done_count += 1
+            if log_cb and t.status == "待复核":
+                log_cb(f"识别完成 | {t.src.name} | 命中 {t.hits} 处{f'，印章 {t.seals} 处' if t.seals else ''} | {t.elapsed:.2f}s", "INFO")
+            if task_updated_cb:
+                task_updated_cb(t)
+            if progress_cb:
+                progress_cb(done_count / max(1, total) * 100, f"已识别 {done_count}/{total}（{t.src.name}）")
+
+    return tasks
+
+
+def apply_tasks(
+    tasks: list[FileTask],
+    settings: dict,
+    progress_cb=None,
+    task_updated_cb=None,
+    log_cb=None,
+    cancel_event=None,
+) -> list[FileTask]:
+    """导出阶段：按复核确认后的计划写出文件，不重复调用模型。"""
+    from .plan_engine import apply_file_plan
+
+    out_root = Path(settings["output_dir"]).expanduser()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    ready = [t for t in tasks if t.plan is not None]
+    skipped = [t for t in tasks if t.plan is None]
+    for t in skipped:
+        t.status = "失败"
+        t.error = "尚无识别计划，请先执行“开始识别复核”"
+        if task_updated_cb:
+            task_updated_cb(t)
+
+    total = len(ready)
+    used_outputs: set[str] = set()
+    for idx, t in enumerate(ready):
+        if cancel_event is not None and cancel_event.is_set():
+            t.status = "已取消"
+            if task_updated_cb:
+                task_updated_cb(t)
+            continue
+        t0 = time.time()
+        t.status = "导出中"
+        if task_updated_cb:
+            task_updated_cb(t)
+        try:
+            cand = compute_output_path(t, settings)
+            n = 2
+            final_cand = cand
+            while str(final_cand.resolve()).lower() in used_outputs:
+                final_cand = cand.with_name(f"{cand.stem}_{n}{cand.suffix}")
+                n += 1
+            t.out_path = final_cand
+            used_outputs.add(str(final_cand.resolve()).lower())
+
+            def _page_cb(done, total_pages):
+                if progress_cb:
+                    overall = (idx + done / max(1, total_pages)) / max(1, total) * 100
+                    progress_cb(overall, f"导出 {t.src.name}（{done}/{total_pages}）")
+
+            st = apply_file_plan(t.src, t.out_path, t.plan, settings, cancel_event=cancel_event, page_cb=_page_cb)
+            t.hits = st["hits"]
+            t.by_type = st["by_type"]
+            t.seals = st["seals"]
+            t.elapsed = time.time() - t0
+            if st.get("cancelled") or (cancel_event is not None and cancel_event.is_set()):
+                t.status = "已取消"
+                try:
+                    if t.out_path.exists():
+                        t.out_path.unlink()
+                except OSError:
+                    pass
+            else:
+                t.status = "已完成"
+        except Exception as exc:
+            t.elapsed = time.time() - t0
+            t.status = "失败"
+            t.error = str(exc)
+            if log_cb:
+                log_cb(f"导出失败：{t.src.name} -> {exc}", "ERROR")
+
+        if log_cb:
+            lvl = "INFO" if t.status == "已完成" else ("WARN" if t.status == "已取消" else "ERROR")
+            log_cb(f"{t.status} | {t.src.name} | 脱敏 {t.hits} 处 | {t.elapsed:.2f}s -> {t.out_path or t.error}", lvl)
+        if task_updated_cb:
+            task_updated_cb(t)
+        if progress_cb:
+            progress_cb((idx + 1) / max(1, total) * 100, f"已导出 {idx + 1}/{total}")
+
+    results = [t for t in tasks if t.status in ("已完成", "失败", "已取消", "待复核")]
+    if settings.get("write_report", True) and any(t.status == "已完成" for t in results):
+        try:
+            report = write_report(out_root, results, settings)
+            if log_cb:
+                log_cb(f"脱敏报告已生成：{report}", "INFO")
+        except Exception as exc:
+            if log_cb:
+                log_cb(f"生成报告失败：{exc}", "WARN")
+    return tasks
 
 
 def run_batch(
@@ -94,80 +268,69 @@ def run_batch(
     log_cb=None,
     cancel_event=None,
 ) -> list[FileTask]:
-    import threading
+    """直接脱敏模式（供 CLI、一键模式和旧测试使用）：并发执行扫描+立即应用。"""
+    from .plan_engine import apply_file_plan, plan_stats, scan_file
 
-    detector = Detector(settings)
-    if settings.get("use_has"):
-        ok, msg = detector.has_client.health()
-        if log_cb:
-            log_cb(f"HaS NER 服务检测：{msg}", "INFO" if ok else "WARN")
-
-    results: list[FileTask] = []
     total = len(tasks)
+    concurrency = max(1, min(4, int(settings.get("scan_concurrency", 2) or 2)))
     out_root = Path(settings["output_dir"]).expanduser()
     out_root.mkdir(parents=True, exist_ok=True)
 
+    import threading
+    lock = threading.Lock()
     used_outputs: set[str] = set()
-    for idx, task in enumerate(tasks):
-        if cancel_event is not None and cancel_event.is_set():
-            task.status = "已取消"
-            results.append(task)
-            continue
-        task.status = "处理中"
-        if file_done_cb:
-            file_done_cb(idx, task)
+
+    def work(idx: int, task: FileTask):
         t0 = time.time()
+        task.status = "处理中"
         try:
-            task.out_path = compute_output_path(task, settings)
-            cand = task.out_path
-            n = 2
-            while str(cand.resolve()).lower() in used_outputs:
-                cand = task.out_path.with_name(f"{task.out_path.stem}_{n}{task.out_path.suffix}")
-                n += 1
+            plan = scan_file(task.src, dict(settings))
+            task.plan = plan
+            with lock:
+                cand = compute_output_path(task, settings)
+                n = 2
+                while str(cand.resolve()).lower() in used_outputs:
+                    cand = cand.with_name(f"{cand.stem}_{n}{cand.suffix}")
+                    n += 1
+                used_outputs.add(str(cand.resolve()).lower())
+            st = apply_file_plan(task.src, cand, plan, settings, cancel_event=cancel_event)
+            task.hits = st["hits"]
+            task.by_type = st["by_type"]
+            task.seals = st["seals"]
             task.out_path = cand
-            used_outputs.add(str(cand.resolve()).lower())
-            ctx = RedactionContext(mode=settings.get("replacement_mode", "smart"), custom_template=settings.get("custom_template", "【{label}】"))
-
-            def _page_cb(done, total_pages):
-                if progress_cb:
-                    overall = (idx + done / max(1, total_pages)) / max(1, total) * 100
-                    progress_cb(overall, f"{task.src.name}（第 {done}/{total_pages} 页）")
-
-            info = process_file(task.src, task.out_path, detector, settings, ctx, cancel_event, page_cb=_page_cb)
-            task.hits = int(info.get("hits", 0))
-            task.by_type = info.get("by_type", {})
-            task.seals = int(info.get("seals", 0))
             task.elapsed = time.time() - t0
-            if info.get("cancelled"):
-                task.status = "已取消"
+            task.status = "已取消" if st.get("cancelled") else "已完成"
+            if task.status == "已取消" and cand.exists():
                 try:
-                    if task.out_path and task.out_path.exists():
-                        task.out_path.unlink()
+                    cand.unlink()
                 except OSError:
                     pass
-            else:
-                task.status = "已完成"
         except Exception as exc:
             task.elapsed = time.time() - t0
             task.status = "失败"
             task.error = str(exc)
+        return idx, task
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futs = [pool.submit(work, i, t) for i, t in enumerate(tasks)]
+        done = 0
+        for fut in as_completed(futs):
+            idx, task = fut.result()
+            done += 1
             if log_cb:
-                log_cb(f"处理失败：{task.src.name} -> {exc}", "ERROR")
+                lvl = "INFO" if task.status == "已完成" else "ERROR"
+                log_cb(f"{task.status} | {task.src.name} | 命中 {task.hits} 处 | {task.elapsed:.2f}s -> {task.out_path or task.error}", lvl)
+            if file_done_cb:
+                file_done_cb(idx, task)
+            if progress_cb:
+                progress_cb(done / max(1, total) * 100, f"已完成 {done}/{total}")
 
-        if log_cb:
-            log_cb(f"{task.status} | {task.src.name} | 命中 {task.hits} 处{f'，印章 {task.seals} 处' if task.seals else ''} | {task.elapsed:.2f}s -> {task.out_path or task.error}", "INFO" if task.status != "失败" else "ERROR")
-        results.append(task)
-        if file_done_cb:
-            file_done_cb(idx, task)
-        if progress_cb:
-            progress_cb((idx + 1) / max(1, total) * 100, f"已完成 {idx + 1}/{total}")
-
-    if settings.get("write_report", True) and results:
+    if settings.get("write_report", True) and tasks:
         try:
-            report = write_report(out_root, results, settings)
+            report = write_report(out_root, tasks, settings)
             if log_cb:
                 log_cb(f"脱敏报告已生成：{report}", "INFO")
         except Exception as exc:
             if log_cb:
                 log_cb(f"生成报告失败：{exc}", "WARN")
-    return results
+    return tasks

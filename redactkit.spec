@@ -6,6 +6,9 @@ block_cipher = None
 datas = [
     ('redactkit/data', 'redactkit/data'),
     ('assets', 'assets'),
+    ('licenses', 'licenses'),
+    ('LICENSE', '.'),
+    ('THIRD_PARTY_NOTICES.txt', '.'),
 ]
 binaries = []
 hiddenimports = [
@@ -62,7 +65,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='RedactKit',
+    name='小海脱敏助手',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -85,5 +88,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name='RedactKit',
+    name='小海脱敏助手',
 )

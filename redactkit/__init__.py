@@ -1,3 +1,3 @@
-__version__ = "1.0.1"
-APP_NAME = "RedactKit"
-APP_TITLE = "RedactKit · 本地批量脱敏工作台"
+__version__ = "1.1.0"
+APP_NAME = "小海脱敏助手"
+APP_TITLE = "小海脱敏助手"

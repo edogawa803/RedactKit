@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 import numpy as np
 
-from ..ocr_engine import OCRBox, apply_region_redaction, detect_red_seals, run_ocr_on_array
+from ..ocr_engine import (
+    apply_region_redaction,
+    detect_color_seals,
+    detect_faces_yunet,
+    detect_qr_codes,
+    red_ink_suppression_image,
+    run_ocr_on_array,
+)
 from ..replacer import MatchItem, select_non_overlapping
 
 _CJK_BASE = 0x2E80
@@ -16,7 +24,15 @@ def _char_weight(ch: str) -> float:
     return 1.0 if ord(ch) > _CJK_BASE else 0.55
 
 
-def sub_rect_for_span(box: list[list[float]], text: str, start: int, end: int, pad: int = 2) -> tuple[int, int, int, int]:
+def _lerp(a, b, t):
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+
+
+def sub_rect_for_span(box: list[list[float]], text: str, start: int, end: int, img_bgr=None, pad: int = 2) -> tuple[int, int, int, int]:
+    """先按字重比例估算左右边界，再利用墨迹投影在附近寻找字间隙进行精确吸附。
+
+    解决“户名：张三”这类同一 OCR 框内标签与值混排时标签被框进去的问题。
+    """
     weights = [_char_weight(c) for c in text]
     total = sum(weights) or 1.0
     w0 = sum(weights[:start])
@@ -25,21 +41,63 @@ def sub_rect_for_span(box: list[list[float]], text: str, start: int, end: int, p
     t1 = max(t0 + 0.02, min(1.0, w1 / total))
 
     p0, p1, p2, p3 = box[0], box[1], box[2], box[3]
-    def lerp(a, b, t):
-        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
-
-    top_l, top_r = lerp(p0, p1, t0), lerp(p0, p1, t1)
-    bot_l, bot_r = lerp(p3, p2, t0), lerp(p3, p2, t1)
+    top_l, top_r = _lerp(p0, p1, t0), _lerp(p0, p1, t1)
+    bot_l, bot_r = _lerp(p3, p2, t0), _lerp(p3, p2, t1)
     xs = [top_l[0], top_r[0], bot_l[0], bot_r[0]]
     ys = [top_l[1], top_r[1], bot_l[1], bot_r[1]]
-    return int(min(xs)) - pad, int(min(ys)) - pad, int(max(xs)) + pad, int(max(ys)) + pad
+    sx0, sx1 = min(xs), max(xs)
+    by0, by1 = int(min(ys)) - pad, int(max(ys)) + pad
+
+    if img_bgr is not None and sx1 - sx0 > 6:
+        import cv2
+
+        ix0, iy0 = max(0, int(min(p[0] for p in box))), max(0, int(min(p[1] for p in box)))
+        ix1 = min(img_bgr.shape[1], int(max(p[0] for p in box)) + 2)
+        iy1 = min(img_bgr.shape[0], int(max(p[1] for p in box)) + 2)
+        roi = img_bgr[iy0:iy1, ix0:ix1]
+        if roi.size and roi.shape[0] > 4 and roi.shape[1] > 8:
+            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+            bg = float(np.median(gray))
+            diff = np.abs(gray.astype(np.int16) - int(bg)) > 42
+            ink_cols = diff.sum(axis=0)
+            rh, rw = gray.shape
+            max_ink_gap = max(1.0, rh * 0.08)
+
+            avg_w = rw / max(1.0, sum(weights))
+            # 估算相对 ROI 的局部 x
+            local_l = sx0 - ix0
+            local_r = sx1 - ix0
+
+            if start > 0:
+                half_win = max(5, int(avg_w * 0.5))
+                lo = max(0, int(local_l - half_win))
+                hi = min(rw - 1, int(local_l + half_win), max(1, int(local_r) - 3))
+                if hi > lo:
+                    candidates = list(range(lo, hi + 1))
+                    best = min(candidates, key=lambda x: (0 if ink_cols[x] <= max_ink_gap else 1, ink_cols[x], abs(x - local_l)))
+                    if ink_cols[best] <= max_ink_gap:
+                        local_l = best
+                        sx0 = ix0 + local_l
+
+            if end < len(text):
+                half_win = max(5, int(avg_w * 0.5))
+                lo = max(0, max(int(local_l) + 3, int(local_r - half_win)))
+                hi = min(rw - 1, int(local_r + half_win))
+                if hi > lo:
+                    candidates = list(range(lo, hi + 1))
+                    best = min(candidates, key=lambda x: (0 if ink_cols[x] <= max_ink_gap else 1, ink_cols[x], abs(x - local_r)))
+                    if ink_cols[best] <= max_ink_gap:
+                        local_r = best
+                        sx1 = ix0 + local_r
+
+    return int(sx0) - pad, by0, int(sx1) + pad, by1
 
 
-def _group_boxes_into_segments(boxes: list[OCRBox]) -> list[list[OCRBox]]:
+def _group_boxes_into_segments(boxes) -> list[list]:
     if not boxes:
         return []
     sorted_b = sorted(boxes, key=lambda b: ((b.bbox[1] + b.bbox[3]) / 2, b.bbox[0]))
-    lines: list[list[OCRBox]] = []
+    lines: list[list] = []
     line_centers: list[float] = []
     for b in sorted_b:
         x0, y0, x1, y1 = b.bbox
@@ -57,10 +115,10 @@ def _group_boxes_into_segments(boxes: list[OCRBox]) -> list[list[OCRBox]]:
             lines.append([b])
             line_centers.append(cy)
 
-    segments: list[list[OCRBox]] = []
+    segments: list[list] = []
     for line in lines:
         line.sort(key=lambda b: b.bbox[0])
-        cur: list[OCRBox] = []
+        cur: list = []
         for b in line:
             if cur:
                 prev_x1 = max(cb.bbox[2] for cb in cur)
@@ -75,68 +133,219 @@ def _group_boxes_into_segments(boxes: list[OCRBox]) -> list[list[OCRBox]]:
     return segments
 
 
-def redact_image_array(img_bgr: np.ndarray, detector, settings: dict, context) -> tuple[np.ndarray, int, dict, int]:
+def _iou_overlap(a, b) -> float:
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / min(area_a, area_b)
+
+
+def entity_key_for(type_id: str, text: str, group_key: str | None = None) -> str:
+    return f"{type_id}||{group_key or text}"
+
+
+def rects_for_span_on_segment(seg_text: str, spans: list, start: int, end: int, img_bgr) -> list[tuple[int, int, int, int]]:
+    out = []
+    for bs, be, b in spans:
+        if bs < end and start < be:
+            ls = max(0, start - bs)
+            le = min(len(b.text), end - bs)
+            out.append(sub_rect_for_span(b.box, b.text, ls, le, img_bgr=img_bgr))
+    return out
+
+
+def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bool = True) -> dict:
+    """对一张图像执行本地文字规则、红墨抑制补检、AI 语义映射与视觉目标检测，返回可持久化/复核的坐标数据。"""
     ocr_enabled = settings.get("ocr_enabled", True)
     redact_seals = settings.get("redact_seals", True)
-    method = settings.get("image_method", "fill")
-    color = settings.get("image_color", "#000000")
+    blue_seal = settings.get("blue_seal_enabled", True)
+    red_ink = settings.get("red_ink_suppress", True)
+    face_on = settings.get("face_detect_enabled", False)
+    qr_on = settings.get("qr_detect_enabled", False)
 
-    text_rects: list[tuple[int, int, int, int]] = []
-    seal_rects: list[tuple[int, int, int, int]] = []
-    matched_items: list[MatchItem] = []
-    ocr_boxes_count = 0
+    # key -> entity meta；occ_rects 记录去重后的文字出现框用于计数；pixel_boxes 按 key 存绘制框
+    entities: dict[str, dict] = {}
+    occ_rects: dict[str, list[tuple[int, int, int, int]]] = {}
+    draw_boxes: dict[str, list[tuple[int, int, int, int]]] = {}
+    ocr_items: list[dict] = []
 
-    if ocr_enabled or redact_seals:
-        if ocr_enabled:
-            boxes = run_ocr_on_array(img_bgr)
-            ocr_boxes_count = len(boxes)
-            segments = _group_boxes_into_segments(boxes)
-            # 段级联合匹配（捕获跨框的电话/身份证/机构名），并对单框做兜底匹配
-            for seg in segments:
+    def register_entity(key: str, type_id: str, text: str, group_key: str | None, is_visual: bool = False):
+        if key not in entities:
+            entities[key] = {
+                "key": key,
+                "type_id": type_id,
+                "text": text,
+                "group_key": group_key,
+                "count": 0,
+                "is_visual": is_visual,
+            }
+
+    def add_text_occurrence(m: MatchItem, rects: list[tuple[int, int, int, int]]):
+        key = entity_key_for(m.type_id, m.text, m.group_key)
+        register_entity(key, m.type_id, m.text, m.group_key, False)
+        ent = entities[key]
+        # 若同一 key 来自 coref 不同原文，显示别名摘要
+        if m.text != ent["text"] and m.text not in ent["text"].split("、") and ent["text"].count("、") < 2:
+            ent["text"] = f"{ent['text']}、{m.text}"
+        if rects:
+            occ = (
+                min(r[0] for r in rects), min(r[1] for r in rects),
+                max(r[2] for r in rects), max(r[3] for r in rects),
+            )
+            if any(_iou_overlap(occ, old) > 0.5 for old in occ_rects.get(key, [])):
+                return
+            occ_rects.setdefault(key, []).append(occ)
+            ent["count"] += 1
+            draw_boxes.setdefault(key, []).extend(rects)
+
+    if ocr_enabled:
+        pass1_boxes = run_ocr_on_array(img_bgr)
+        segments = _group_boxes_into_segments(pass1_boxes)
+        ocr_items.extend({"text": b.text, "box": b.box} for b in pass1_boxes)
+
+        seg_texts = []
+        for seg in segments:
+            seg_text = "".join(b.text for b in seg)
+            if not seg_text:
+                continue
+            seg_texts.append(seg_text)
+            spans = []
+            pos = 0
+            for b in seg:
+                spans.append((pos, pos + len(b.text), b))
+                pos += len(b.text)
+            ms = select_non_overlapping(detector.detect(seg_text, use_ai=False))
+            for m in ms:
+                add_text_occurrence(m, rects_for_span_on_segment(seg_text, spans, m.start, m.end, img_bgr))
+
+        # 红墨抑制二次识别：涂白红色印章墨迹后补检被压住的文字
+        if red_ink:
+            white_img = red_ink_suppression_image(img_bgr)
+            pass2_boxes = run_ocr_on_array(white_img)
+            ocr_items.extend({"text": b.text, "box": b.box} for b in pass2_boxes if b.score >= 0.5)
+            segments2 = _group_boxes_into_segments(pass2_boxes)
+            for seg in segments2:
                 seg_text = "".join(b.text for b in seg)
                 if not seg_text:
                     continue
-                # 记录每个 box 在拼接串中的字符区间
                 spans = []
                 pos = 0
                 for b in seg:
                     spans.append((pos, pos + len(b.text), b))
                     pos += len(b.text)
-                ms = select_non_overlapping(detector.detect(seg_text, use_has=False))
-                matched_items.extend(ms)
+                ms = select_non_overlapping(detector.detect(seg_text, use_ai=False))
                 for m in ms:
-                    for bs, be, b in spans:
-                        if bs < m.end and m.start < be:
-                            local_s = max(0, m.start - bs)
-                            local_e = min(len(b.text), m.end - bs)
-                            rect = sub_rect_for_span(b.box, b.text, local_s, local_e)
-                            text_rects.append(rect)
-            # 全段敏感词兜底（同一词即使被切段也按框覆盖）
-            if settings.get("custom_words"):
-                for b in boxes:
-                    for m in detector.detect(b.text, use_has=False):
-                        if m.type_id == "CUSTOM_WORD":
-                            text_rects.append(sub_rect_for_span(b.box, b.text, m.start, m.end))
+                    rects = rects_for_span_on_segment(seg_text, spans, m.start, m.end, white_img)
+                    # 只在未被第一趟遮盖的区域补充框
+                    existing_all = [b for bl in draw_boxes.values() for b in bl]
+                    new_rects = [r for r in rects if not any(_iou_overlap(r, eb) > 0.4 for eb in existing_all)]
+                    if new_rects:
+                        add_text_occurrence(m, new_rects)
 
-        if redact_seals:
-            seal_rects = detect_red_seals(img_bgr)
+        # AI 文本语义识别：整页 OCR 文本一次或分块发给模型，再把返回值映射回本地 OCR 像素框
+        if use_ai_text and settings.get("use_ai_text") and seg_texts:
+            page_text = "\n".join(seg_texts)
+            ai_matches = detector.detect_ai_only(page_text)
+            # 按 (type_id, text, group_key) 去重取唯一值，在各 OCR 段内查找位置
+            uniq_ai = list({(m.type_id, m.text, m.group_key): m for m in ai_matches}.values())
+            for seg in segments:
+                seg_text = "".join(b.text for b in seg)
+                spans = []
+                pos = 0
+                for b in seg:
+                    spans.append((pos, pos + len(b.text), b))
+                    pos += len(b.text)
+                for m in uniq_ai:
+                    for mm in re.finditer(re.escape(m.text), seg_text):
+                        local_m = MatchItem(mm.start(), mm.end(), m.type_id, m.text, "ai", group_key=m.group_key)
+                        add_text_occurrence(local_m, rects_for_span_on_segment(seg_text, spans, local_m.start, local_m.end, img_bgr))
 
-    out = img_bgr.copy()
-    if seal_rects:
-        out = apply_region_redaction(out, seal_rects, method="fill", color="#FFFFFF" if method != "fill" else "#000000")
-    if text_rects:
-        out = apply_region_redaction(out, text_rects, method=method, color=color)
+    # 印章（红章 + 蓝章）
+    if redact_seals:
+        seals = detect_color_seals(img_bgr, red=True, blue=blue_seal)
+        if seals:
+            key = "VISUAL:SEAL"
+            register_entity(key, "SEAL_VISUAL", "印章区域（红/蓝章）", None, True)
+            entities[key]["count"] += len(seals)
+            draw_boxes.setdefault(key, []).extend(seals)
 
-    by_type = dict(Counter(m.type_id for m in matched_items))
-    return out, len(matched_items), by_type, len(seal_rects)
+    # YuNet 人脸
+    if face_on:
+        faces = detect_faces_yunet(img_bgr)
+        if faces:
+            key = "VISUAL:FACE"
+            register_entity(key, "VISUAL:人脸", "人脸区域（YuNet）", None, True)
+            entities[key]["count"] += len(faces)
+            draw_boxes.setdefault(key, []).extend(faces)
+
+    # 二维码
+    if qr_on:
+        qrs = detect_qr_codes(img_bgr)
+        if qrs:
+            key = "VISUAL:QR"
+            register_entity(key, "VISUAL:二维码", "二维码", None, True)
+            entities[key]["count"] += len(qrs)
+            draw_boxes.setdefault(key, []).extend(qrs)
+
+    # AI 视觉定位
+    if settings.get("use_ai_vision"):
+        labels = settings.get("ai_vision_labels") or ["人脸", "手写签名", "印章"]
+        try:
+            client = detector.get_ai_client()
+            found = client.ground_visuals(img_bgr, labels, model=detector.ai_vision_model)
+            for label, rect in found:
+                key = f"VISUAL:AI:{label}"
+                register_entity(key, f"VISUAL:{label}", f"AI视觉·{label}", None, True)
+                entities[key]["count"] += 1
+                draw_boxes.setdefault(key, []).extend([rect])
+        except Exception as exc:
+            detector.errors.append(f"AI 视觉定位失败：{exc}")
+
+    flat_boxes = [
+        {"box": [int(r[0]), int(r[1]), int(r[2]), int(r[3])], "key": key}
+        for key, bl in draw_boxes.items()
+        for r in bl
+    ]
+    return {
+        "entities": list(entities.values()),
+        "boxes": flat_boxes,
+        "ocr_items": ocr_items,
+    }
+
+
+def draw_boxes_on_image(img_bgr: np.ndarray, analysis_boxes: list[dict], settings: dict) -> np.ndarray:
+    method = settings.get("image_method", "fill")
+    color = settings.get("image_color", "#000000")
+    rects = [tuple(b["box"]) for b in analysis_boxes]
+    out = apply_region_redaction(img_bgr, rects, method=method, color=color)
+    return out
+
+
+def redact_image_array(img_bgr: np.ndarray, detector, settings: dict, context) -> tuple[np.ndarray, int, dict, int]:
+    """兼容旧调用接口。"""
+    analysis = analyze_image(img_bgr, detector, settings, use_ai_text=True)
+    out = draw_boxes_on_image(img_bgr, analysis["boxes"], settings)
+    by_type: Counter = Counter()
+    total_text_hits = 0
+    seals = 0
+    for e in analysis["entities"]:
+        by_type[e["type_id"]] += e["count"]
+        if e.get("is_visual"):
+            if e["key"] == "VISUAL:SEAL":
+                seals += e["count"]
+        else:
+            total_text_hits += e["count"]
+    return out, total_text_hits, dict(by_type), seals
 
 
 def draw_watermark_image(img_bgr: np.ndarray, text: str) -> np.ndarray:
     if not text:
         return img_bgr
     import cv2
-    import numpy as np
-
     from PIL import Image, ImageDraw, ImageFont
 
     h, w = img_bgr.shape[:2]

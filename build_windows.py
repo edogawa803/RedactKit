@@ -1,9 +1,9 @@
-"""一键构建 Windows 绿色免安装包：
+"""一键构建 Windows 绿色免安装包（小海脱敏助手）：
     python build_windows.py
 输出：
-    dist/RedactKit/                     PyInstaller 原始产物
-    dist_portable/RedactKit/            绿色免安装目录（含使用说明、许可证）
-    dist_portable/RedactKit_Portable_vX.Y.Z_win64.zip
+    dist/小海脱敏助手/                  PyInstaller 原始产物
+    dist_portable/小海脱敏助手/         绿色免安装目录（含使用说明与全部许可证文件）
+    dist_portable/小海脱敏助手_Portable_vX.Y.Z_win64.zip
 """
 from __future__ import annotations
 
@@ -18,52 +18,62 @@ sys.path.insert(0, str(ROOT))
 
 from redactkit import __version__  # noqa: E402
 
-USAGE_TEXT = f"""RedactKit v{__version__} 绿色免安装版 · 使用说明
+USAGE_TEXT = f"""小海脱敏助手 v{__version__} 绿色免安装版 · 使用说明
 ==============================================
 
 一、快速开始
-1. 将整个 RedactKit 文件夹解压到任意位置（桌面、D 盘、U 盘均可），无需安装、不写注册表。
-2. 双击文件夹内的 RedactKit.exe 启动。
-3. 在「批量脱敏」页拖拽文件或整个文件夹到虚线框中（也可点击“添加文件 / 添加文件夹”）。
-4. 在底部选择【输出目录】与命名方式，点击【开始批量脱敏】。
-5. 完成后自动输出脱敏文件与 CSV 脱敏报告，原始文件不会被修改。
+1. 将整个「小海脱敏助手」文件夹解压到任意位置（桌面、D 盘、U 盘均可），无需安装、不写注册表。
+2. 双击文件夹内的「小海脱敏助手.exe」启动。
+   （注意：exe 必须和同目录的 _internal 文件夹放在一起，请勿单独复制 exe 到别处运行。）
+3. 默认流程为「先识别复核再导出」：
+   - 把文件或整个文件夹拖入虚线框（也可点“添加文件 / 添加文件夹”）；
+   - 选择底部【输出目录】，点【开始识别复核】；
+   - 识别完成后自动弹出复核窗口：可取消误伤项、双击修改“替换为”内容、输入补漏词自动定位；
+   - 点【确认并导出到指定文件夹】即可输出结果与 CSV 脱敏报告。
+   如需一次性全自动处理，可把右上角“流程”切换为「一键直接脱敏」。
 
 二、支持的文件格式
-- PDF：文本型 PDF 物理删除原文（非表面覆盖）并写入替换标签/黑条；扫描型 PDF 自动 OCR 识别后遮盖。
-- Word：.docx（正文、跨格式分段文字、表格、页眉页脚；保留排版与公式/样式）。
+- PDF：文本型 PDF 物理移除原文字（MuPDF redaction）并写标签/黑条；扫描型 PDF 自动 OCR 像素级遮盖。
+- Word：.docx（正文、跨格式分段、表格、页眉页脚，保留排版）。
 - Excel：.xlsx（单元格文本与批注，公式保持不变）。
-- 图片：.png / .jpg / .jpeg / .bmp / .webp / .tif（OCR 定位敏感文字 + 红色印章检测）。
+- 图片：.png / .jpg / .jpeg / .bmp / .webp / .tif。
 - 纯文本：.txt / .md / .csv / .json / .xml / .html 等（UTF-8、GBK 编码自适应）。
 
-三、脱敏方式与识别规则
-- 智能编号：[姓名一]、[电话一]，同一实体在同一文件内替换一致。
-- 部分掩码：如 张*、138****5678。
-- 结构化标签：如 <姓名[001]>（对齐上游 RedactionEverything tag_template）。
-- 自定义模板：如 【{{label}}】。
-- 行业预设：通用 / 法律诉讼 / 金融财务 / 医疗健康，Schema 来自上游 RedactionEverything。
-- 可添加「自定义敏感词库」（每行一个词）与「自定义正则」（支持捕获组，只脱敏括号内内容）。
-- 红色印章检测：OpenCV 检测公章/骑缝章并遮盖，可在引擎页开关。
+三、内置离线识别能力（默认无需联网）
+- 本地规则库（证件/电话/银行卡/统一社会信用代码/案号/金额/人名与指代/机构/地址）+ 4 套行业预设。
+- PP-OCRv4 离线文字识别（Apache-2.0）。
+- 红章/蓝章/骑缝章检测 + 红墨抑制补检（找回被公章压住的印刷体）。
+- 可选本地 YuNet 人脸检测（MIT 许可）与二维码定位遮盖（均离线）。
+- 自定义规则：敏感词库、固定替换映射（词 A → 指定替换 B）、带超时保护的自定义正则、自定义语义标签、标签模板覆盖。
+- 队列与复核草稿自动保存到软件目录 data/tasks.db，重启软件不丢失；支持一键“重跑失败项”。
 
-四、关于语义 NER（可选增强）
-本软件默认使用离线本地规则引擎 + 内置 RapidOCR 模型，不联网也能用。
-如需识别“诉讼请求、诊断、主诉”等纯语义标签或追求更高人名/机构召回，可在「引擎与模型」页开启
-HaS Text 语义 NER，连接你已部署的 RedactionEverything HaS 服务（默认 http://127.0.0.1:8080/v1）。
+四、AI 模型 API（可选，支持 Kimi / DeepSeek / GPT / 内网兼容接口）
+在「引擎与模型」页顶部：
+1. 选择服务商预设（Kimi、DeepSeek、OpenAI GPT、自定义 OpenAI 兼容），填入 Base URL 与你的 API Key。
+2. API Key 保存在 Windows 凭据管理器，不写入 config/settings.json。
+3. 可点“拉取模型列表”读取账号可用模型，点“测试 AI 文本连接”验证。
+4. 勾选「启用 AI 文本语义 NER」：模型负责识别语义标签（含不同称呼归并同一编号），坐标由本地原文/OCR 精确映射。
+5. 勾选「启用 AI 视觉定位」：由视觉模型定位人脸、手写签名等目标（需模型本身支持图像输入并支持输出框；不同模型精度有差异）。
+   DeepSeek 官方对话接口偏文本推理，视觉定位建议选支持视觉的模型或单独指定视觉模型。
+6. 隐私提示：启用外部云端 API 时，未脱敏原文文本/图片会发送到该服务器。软件会在设置页与每次启动识别前明确提示，请确认材料允许外传。涉密卷宗请用纯本地离线模式或内网自建模型服务。
 
-五、配置与隐私
-- 配置文件保存在本目录 config\\settings.json，随文件夹一起移动。
-- 默认输出目录为本目录 output\\，也可在界面中改为任意指定文件夹。
-- 全程本地运行（除非你主动开启并配置了内网 HaS 模型服务地址）。
+五、开源协议与模型许可
+本软件明确遵从所有第三方开源代码与模型许可证。软件目录 LICENSE、THIRD_PARTY_NOTICES.txt 与 licenses/ 文件夹
+内附全部许可证原文；软件内也可点击左侧「开源协议与模型许可」直接查看。内置 PP-OCRv4（Apache-2.0）与 YuNet（MIT）。
 
-第三方许可说明见同目录 THIRD_PARTY_NOTICES.txt 与 LICENSE。
+完整配置与日志：
+- 配置文件：config\\settings.json（不含 API Key）
+- 任务库：data\\tasks.db
+- 默认输出目录：output\\（可在界面改为任意文件夹）
 """
 
 
 def build() -> Path:
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", str(ROOT / "redactkit.spec")], cwd=ROOT, check=True)
 
-    dist_src = ROOT / "dist" / "RedactKit"
+    dist_src = ROOT / "dist" / "小海脱敏助手"
     portable_root = ROOT / "dist_portable"
-    dest_dir = portable_root / "RedactKit"
+    dest_dir = portable_root / "小海脱敏助手"
     if dest_dir.exists():
         shutil.rmtree(dest_dir)
     shutil.copytree(dist_src, dest_dir)
@@ -73,16 +83,18 @@ def build() -> Path:
         src = ROOT / extra
         if src.exists():
             shutil.copy2(src, dest_dir / extra)
+    if (ROOT / "licenses").exists():
+        shutil.copytree(ROOT / "licenses", dest_dir / "licenses", dirs_exist_ok=True)
     (dest_dir / "output").mkdir(exist_ok=True)
     (dest_dir / "config").mkdir(exist_ok=True)
 
-    zip_path = portable_root / f"RedactKit_Portable_v{__version__}_win64.zip"
+    zip_path = portable_root / f"小海脱敏助手_Portable_v{__version__}_win64.zip"
     if zip_path.exists():
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for p in sorted(dest_dir.rglob("*")):
             if p.is_file():
-                zf.write(p, arcname=str(Path("RedactKit") / p.relative_to(dest_dir)))
+                zf.write(p, arcname=str(Path("小海脱敏助手") / p.relative_to(dest_dir)))
     print(f"\n绿色免安装目录：{dest_dir}")
     print(f"压缩包：{zip_path}（{zip_path.stat().st_size / 1024 / 1024:.1f} MB）")
     return zip_path

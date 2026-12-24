@@ -4,7 +4,7 @@ import os
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton,
@@ -12,26 +12,30 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_TITLE, __version__
-from ..core.pipeline import run_batch
-from ..core.schemas import icon_path
-from ..core.settings import SettingsStore, default_output_dir, portable_root
+from ..core.pipeline import apply_tasks, run_batch, scan_tasks
+from ..core.schemas import icon_path, is_local_or_private_url
+from ..core.settings import SettingsStore, default_output_dir
+from ..core.task_store import TaskStore
+from .license_dialog import LicenseDialog
 from .pages.engine_page import EnginePage
 from .pages.logs_page import LogsPage
 from .pages.redact_page import RedactPage
 from .pages.rules_page import RulesPage
-from .theme import ACCENT, SUCCESS
+from .theme import SUCCESS
+from .review_dialog import ReviewDialog
 
 
 class BatchWorker(QThread):
     progress = Signal(float, str)
     task_updated = Signal(object)
     log = Signal(str, str)
-    batch_finished = Signal(list)
+    batch_finished = Signal(list, str)
 
-    def __init__(self, tasks, settings: dict, parent=None):
+    def __init__(self, tasks, settings: dict, mode: str = "direct", parent=None):
         super().__init__(parent)
         self.tasks = tasks
         self.settings = settings
+        self.mode = mode
         self.cancel_event = threading.Event()
 
     def stop(self):
@@ -39,17 +43,19 @@ class BatchWorker(QThread):
 
     def run(self):
         try:
-            results = run_batch(
-                self.tasks, self.settings,
-                progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
-                file_done_cb=lambda idx, task: self.task_updated.emit(task),
-                log_cb=lambda msg, lvl: self.log.emit(msg, lvl),
-                cancel_event=self.cancel_event,
-            )
+            cb_progress = lambda pct, msg: self.progress.emit(pct, msg)
+            cb_task = lambda t: self.task_updated.emit(t)
+            cb_log = lambda msg, lvl: self.log.emit(msg, lvl)
+            if self.mode == "scan":
+                results = scan_tasks(self.tasks, self.settings, progress_cb=cb_progress, task_updated_cb=cb_task, log_cb=cb_log, cancel_event=self.cancel_event)
+            elif self.mode == "apply":
+                results = apply_tasks(self.tasks, self.settings, progress_cb=cb_progress, task_updated_cb=cb_task, log_cb=cb_log, cancel_event=self.cancel_event)
+            else:
+                results = run_batch(self.tasks, self.settings, progress_cb=cb_progress, file_done_cb=lambda i, t: self.task_updated.emit(t), log_cb=cb_log, cancel_event=self.cancel_event)
         except Exception as exc:
             self.log.emit(f"批处理异常中断：{exc}", "ERROR")
             results = self.tasks
-        self.batch_finished.emit(results)
+        self.batch_finished.emit(results, self.mode)
 
 
 class MainWindow(QMainWindow):
@@ -58,12 +64,15 @@ class MainWindow(QMainWindow):
         self.store = SettingsStore()
         self.settings = self.store.dict
         self.worker: BatchWorker | None = None
+        self.review_dialog: ReviewDialog | None = None
+        self.license_dialog: LicenseDialog | None = None
+        self.task_store = TaskStore()
 
         self.setWindowTitle(APP_TITLE)
         if icon_path().exists():
             self.setWindowIcon(QIcon(str(icon_path())))
-        self.resize(1300, 860)
-        self.setMinimumSize(1100, 740)
+        self.resize(1340, 880)
+        self.setMinimumSize(1120, 760)
 
         root = QWidget()
         root.setObjectName("rootWidget")
@@ -81,7 +90,7 @@ class MainWindow(QMainWindow):
         sb_lay.setSpacing(4)
 
         brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(18, 0, 12, 18)
+        brand_row.setContentsMargins(16, 0, 12, 18)
         brand_row.setSpacing(10)
         logo = QLabel()
         pix_path = icon_path()
@@ -89,10 +98,12 @@ class MainWindow(QMainWindow):
             logo.setPixmap(QPixmap(str(pix_path)).scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         name_col = QVBoxLayout()
         name_col.setSpacing(0)
-        bn = QLabel("RedactKit")
+        bn = QLabel("小海脱敏助手")
         bn.setObjectName("brandTitle")
-        bs = QLabel("LOCAL REDACTION")
+        bn.setStyleSheet("font-size: 17px;")
+        bs = QLabel("XIAOHAI REDACT")
         bs.setObjectName("brandSub")
+        bs.setStyleSheet("letter-spacing: 1px;")
         name_col.addWidget(bn)
         name_col.addWidget(bs)
         brand_row.addWidget(logo)
@@ -112,9 +123,13 @@ class MainWindow(QMainWindow):
             sb_lay.addWidget(btn)
             self.nav_btns.append(btn)
         self.nav_btns[0].setChecked(True)
-        sb_lay.addSpacing(16)
+        sb_lay.addSpacing(12)
 
-        # Quick preset card in sidebar
+        btn_license = QPushButton("开源协议与模型许可")
+        btn_license.setObjectName("navBtn")
+        btn_license.clicked.connect(self.open_license_dialog)
+        sb_lay.addWidget(btn_license)
+
         side_tip = QLabel("数据边界")
         side_tip.setObjectName("mutedLabel")
         side_tip.setContentsMargins(20, 6, 16, 0)
@@ -144,7 +159,6 @@ class MainWindow(QMainWindow):
         sb_lay.addWidget(status_card)
         root_lay.addWidget(sidebar)
 
-        # Pages stack
         self.stack = QStackedWidget()
         self.redact_page = RedactPage(self)
         self.rules_page = RulesPage(self)
@@ -160,17 +174,58 @@ class MainWindow(QMainWindow):
             self._sync_engine_badge()
 
         self.rules_page.rules_modified.connect(_on_rules_modified)
-
         self.redact_page.load_from_settings(self.settings)
         self.rules_page.load_from_settings(self.settings)
         self.engine_page.load_from_settings(self.settings)
         self._sync_engine_badge()
 
-        self.log(f"RedactKit {__version__} 已启动（绿色便携模式，配置目录：{self.store.config_dir}）")
-        self.log("支持格式：PDF（文本层真脱敏 + 扫描件 OCR）、DOCX、XLSX、图片、TXT/CSV 等")
-
         self.redact_page.start_requested.connect(self.start_batch)
         self.redact_page.stop_requested.connect(self.stop_batch)
+        self.redact_page.review_requested.connect(lambda: self.open_review_dialog(auto=False))
+        self.redact_page.retry_failed_requested.connect(self.retry_failed_tasks)
+
+        self._restore_tasks_from_store()
+
+        self.log(f"小海脱敏助手 {__version__} 已启动（绿色便携模式，配置目录：{self.store.config_dir}）")
+        self.log("内置离线模型：PP-OCRv4（Apache-2.0）、YuNet 人脸检测（MIT）；支持接入 Kimi / DeepSeek / GPT 及内网 OpenAI 兼容接口")
+
+    # ---- persistence & restore ----
+    def _restore_tasks_from_store(self):
+        try:
+            loaded = self.task_store.load_tasks()
+        except Exception as exc:
+            self.log(f"读取历史任务库失败：{exc}", "WARN")
+            return
+        if not loaded:
+            return
+        for t, plan in loaded:
+            t.plan = plan
+            if plan is None and t.status == "待复核":
+                t.status = "待处理"
+            self.redact_page.tasks.append(t)
+        self.redact_page._rebuild_table()
+        n_plans = sum(1 for t in self.redact_page.tasks if t.plan is not None)
+        self.log(f"已从本地任务库恢复 {len(self.redact_page.tasks)} 个历史队列文件（其中 {n_plans} 个带识别结果/复核草稿，可直接打开“复核与导出”）")
+
+    def on_tasks_added(self, added_tasks):
+        for t in added_tasks:
+            self.task_store.save_task(t, None)
+
+    def on_tasks_removed(self, src_paths):
+        self.task_store.delete_tasks(src_paths)
+
+    def on_queue_cleared(self):
+        self.task_store.remove_statuses(("待处理", "处理中", "识别中", "待复核", "已完成", "失败", "已取消", "导出中"))
+
+    def persist_task(self, t):
+        try:
+            self.task_store.save_task(t, t.plan)
+        except Exception as exc:
+            self.log(f"任务持久化写入失败：{exc}", "WARN")
+
+    def on_review_plan_updated(self, task):
+        self.persist_task(task)
+        self.redact_page.refresh_task_row(task)
 
     # ---- helpers ----
     def log(self, msg: str, level: str = "INFO"):
@@ -187,20 +242,34 @@ class MainWindow(QMainWindow):
         self.nav_btns[index].setChecked(True)
         self._sync_engine_badge()
 
+    def open_license_dialog(self):
+        if self.license_dialog is not None:
+            self.license_dialog.show()
+            self.license_dialog.raise_()
+            self.license_dialog.activateWindow()
+            return
+        self.license_dialog = LicenseDialog(self)
+        self.license_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.license_dialog.show()
+
     def _sync_engine_badge(self):
-        if self.settings.get("use_has"):
+        ai_on = self.settings.get("use_ai_text") or self.settings.get("use_ai_vision")
+        if ai_on:
+            self.engine_dot_label.setText("● 本地引擎 + AI API")
+        elif self.settings.get("use_has"):
             self.engine_dot_label.setText("● 本地规则 + HaS NER")
         else:
             self.engine_dot_label.setText("● 本地规则引擎就绪")
-        ocr_state = "OCR 开启" if self.settings.get("ocr_enabled", True) else "OCR 关闭"
-        seal_state = "印章检测开启" if self.settings.get("redact_seals") else "印章检测关闭"
-        self.engine_sub_label.setText(f"{ocr_state} · {seal_state}")
+        ocr_state = "OCR v4 开启" if self.settings.get("ocr_enabled", True) else "OCR 关闭"
+        seal_state = "印章开启" if self.settings.get("redact_seals") else "印章关闭"
+        face_state = "人脸开启" if self.settings.get("face_detect_enabled") else ""
+        parts = [x for x in (ocr_state, seal_state, face_state) if x]
+        self.engine_sub_label.setText(" · ".join(parts))
 
     def rules_modified_from_preset(self, pid: str, types: list[str], seal: bool):
         self.settings["preset_id"] = pid
         self.settings["entity_types"] = list(types)
         self.settings["redact_seals"] = seal
-        # 同步批量页预设下拉框
         pidx = self.redact_page.preset_combo.findData(pid)
         self.redact_page.preset_combo.blockSignals(True)
         if pidx >= 0:
@@ -220,6 +289,22 @@ class MainWindow(QMainWindow):
         self.save_settings()
         self._sync_engine_badge()
 
+    # ---- cloud AI privacy confirm ----
+    def _confirm_cloud_ai(self, s: dict) -> bool:
+        if not (s.get("use_ai_text") or s.get("use_ai_vision")):
+            return True
+        url = s.get("ai_base_url", "")
+        if is_local_or_private_url(url):
+            return True
+        ret = QMessageBox.warning(
+            self,
+            "确认使用外部云端 AI 接口",
+            f"您已开启 AI 识别功能，服务地址为：\n{url}\n\n识别阶段未脱敏的原文文本（开启视觉时还包括页面图片）会发送至该外部服务器，可能产生 API 调用费用。\n\n请确认相关文件不属于涉密或禁止外传的卷宗材料。是否继续？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        return ret == QMessageBox.StandardButton.Yes
+
     # ---- batch lifecycle ----
     def start_batch(self):
         self._collect_all_page_settings()
@@ -233,37 +318,68 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "输出目录无效", f"无法创建输出文件夹：\n{out_dir}\n\n{exc}")
             return
-
-        if not s.get("use_rules") and not s.get("use_has") and not s.get("custom_words") and not any(r.get("enabled") and r.get("pattern") for r in s.get("custom_regexes", [])) and not s.get("redact_seals"):
-            QMessageBox.information(self, "未启用任何识别规则", "请至少开启“本地规则引擎”、“HaS NER”、“自定义敏感词”或“红色印章检测”中的一项。")
+        if not self._confirm_cloud_ai(s):
             return
 
-        # 重置任务状态以完整重跑
-        for t in self.redact_page.tasks:
+        mode = "scan" if s.get("workflow_mode", "review") == "review" else "direct"
+        target_tasks = list(self.redact_page.tasks)
+        self._launch_worker(target_tasks, mode)
+
+    def retry_failed_tasks(self):
+        self._collect_all_page_settings()
+        failed = [t for t in self.redact_page.tasks if t.status == "失败"]
+        if not failed:
+            QMessageBox.information(self, "没有失败项", "当前队列中没有失败的任务。")
+            return
+        if not self._confirm_cloud_ai(self.settings):
+            return
+        mode = "scan" if self.settings.get("workflow_mode", "review") == "review" else "direct"
+        self._launch_worker(failed, mode, keep_other_tasks=True)
+
+    def _launch_worker(self, target_tasks: list, mode: str, keep_other_tasks: bool = False):
+        s_run = dict(self.settings)
+        for t in target_tasks:
             t.status = "待处理"
             t.hits = 0
             t.by_type = {}
             t.error = ""
             t.elapsed = 0.0
             t.seals = 0
+            if mode in ("scan", "direct"):
+                t.plan = None
         self.redact_page._rebuild_table()
 
-        s_run = dict(s)
-        self.worker = BatchWorker(list(self.redact_page.tasks), s_run, parent=self)
+        self.worker = BatchWorker(target_tasks, s_run, mode=mode, parent=self)
         self.worker.progress.connect(self._on_progress)
-        self.worker.task_updated.connect(self.redact_page.refresh_task_row)
+        self.worker.task_updated.connect(self._on_task_updated)
         self.worker.log.connect(self.log)
         self.worker.batch_finished.connect(self._on_batch_finished)
         self.redact_page.set_running(True)
         self.redact_page.progress.setValue(0)
-        self.redact_page.status_label.setText("正在启动本地脱敏引擎…")
-        self.log(f"开始批量脱敏：共 {len(self.redact_page.tasks)} 个文件 -> {s_run['output_dir']}")
+        self.redact_page.status_label.setText("正在启动本地脱敏引擎…" if mode != "apply" else "正在按复核结果导出文件…")
+        verb = {"scan": "开始并发识别", "apply": "开始按复核结果导出", "direct": "开始直接批量脱敏"}[mode]
+        self.log(f"{verb}：共 {len(target_tasks)} 个文件（输出目录：{s_run['output_dir']}）")
         self.worker.start()
+
+    def start_apply_from_review(self, dlg: ReviewDialog):
+        if self.worker and self.worker.isRunning():
+            QMessageBox.information(dlg, "任务运行中", "当前已有后台任务在运行，请稍候。")
+            return
+        # 同步主页面输出目录设置（复核窗内修改过也已写入 self.settings）
+        self.rules_page.save_to_settings(self.settings)
+        self.redact_page.save_to_settings(self.settings)
+        if dlg.settings.get("output_dir"):
+            self.settings["output_dir"] = dlg.settings["output_dir"]
+        self.save_settings()
+
+        target = list(dlg.tasks)
+        dlg.set_export_running(True)
+        self._launch_worker(target, "apply")
 
     def stop_batch(self):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
-            self.redact_page.status_label.setText("正在安全停止（完成当前页/当前文件后终止）…")
+            self.redact_page.status_label.setText("正在安全停止（完成当前步骤后终止）…")
             self.log("收到停止请求，正在取消后续任务…", "WARN")
 
     def _on_progress(self, pct: float, msg: str):
@@ -271,39 +387,88 @@ class MainWindow(QMainWindow):
         if self.worker and not self.worker.cancel_event.is_set():
             self.redact_page.status_label.setText(f"处理中 ({pct:.0f}%) — {msg}")
 
-    def _on_batch_finished(self, results: list):
+    def _on_task_updated(self, t):
+        self.redact_page.refresh_task_row(t)
+        self.persist_task(t)
+
+    def _on_batch_finished(self, results: list, mode: str):
         self.redact_page.set_running(False)
-        ok = sum(1 for t in results if t.status == "已完成")
-        fail = sum(1 for t in results if t.status == "失败")
-        cancelled = sum(1 for t in results if t.status == "已取消")
-        hits = sum(t.hits for t in results)
-        out_dir = self.settings.get("output_dir", "")
-        self.redact_page.progress.setValue(1000 if fail == 0 and cancelled == 0 else self.redact_page.progress.value())
-        self.redact_page.status_label.setText(
-            f"处理结束：成功 {ok} 个，失败 {fail} 个，取消 {cancelled} 个，累计脱敏 {hits} 处"
-        )
-        self.log(f"批量任务结束：成功 {ok}，失败 {fail}，取消 {cancelled}，输出目录：{out_dir}")
+        for t in results:
+            self.persist_task(t)
+            self.redact_page.refresh_task_row(t)
+
         if self.worker:
             self.worker.deleteLater()
             self.worker = None
 
-        box = QMessageBox(self)
-        box.setWindowTitle("脱敏完成" if fail == 0 else "脱敏完成（含失败项）")
+        if mode == "scan":
+            planned = [t for t in self.redact_page.tasks if t.plan is not None]
+            ok = sum(1 for t in results if t.status == "待复核")
+            fail = sum(1 for t in results if t.status == "失败")
+            canc = sum(1 for t in results if t.status == "已取消")
+            self.redact_page.status_label.setText(f"识别完成：{ok} 个待复核，失败 {fail} 个，取消 {canc} 个 — 请点击“复核与导出”查看并导出")
+            self.log(f"识别阶段结束：待复核 {ok}，失败 {fail}，取消 {canc}")
+            if planned and canc < len(results):
+                QTimer.singleShot(250, lambda: self.open_review_dialog(auto=True))
+            return
+
+        if mode == "apply" and self.review_dialog is not None and self.review_dialog.isVisible():
+            self.review_dialog.set_export_running(False)
+            row = self.review_dialog.file_list.currentRow()
+            self.review_dialog._load_file_list()
+            self.review_dialog.file_list.setCurrentRow(max(0, min(row, self.review_dialog.file_list.count() - 1)))
+            if self.review_dialog.current_task:
+                self.review_dialog._reload_entity_table()
+
+        ok = sum(1 for t in results if t.status == "已完成")
+        fail = sum(1 for t in results if t.status == "失败")
+        cancelled = sum(1 for t in results if t.status == "已取消")
+        hits = sum(t.hits for t in results if t.status == "已完成")
+        out_dir = self.settings.get("output_dir", "")
+        if fail == 0 and cancelled == 0 and ok > 0:
+            self.redact_page.progress.setValue(1000)
+        self.redact_page.status_label.setText(f"导出结束：成功 {ok} 个，失败 {fail} 个，取消 {cancelled} 个，累计脱敏 {hits} 处")
+        self.log(f"导出任务结束：成功 {ok}，失败 {fail}，取消 {cancelled}，输出目录：{out_dir}")
+
+        parent = self.review_dialog if (self.review_dialog is not None and self.review_dialog.isVisible()) else self
+        box = QMessageBox(parent)
+        box.setWindowTitle("脱敏导出完成" if fail == 0 else "脱敏导出完成（含失败项）")
         box.setIcon(QMessageBox.Icon.Information if fail == 0 else QMessageBox.Icon.Warning)
-        box.setText(f"成功 {ok} 个文件，失败 {fail} 个，取消 {cancelled} 个\n累计识别并脱敏 {hits} 处敏感信息。\n\n输出目录：{out_dir}")
+        box.setText(f"成功 {ok} 个文件，失败 {fail} 个，取消 {cancelled} 个\n本次导出脱敏 {hits} 处敏感信息。\n\n输出目录：{out_dir}")
         btn_open = box.addButton("打开输出文件夹", QMessageBox.ButtonRole.AcceptRole)
-        btn_ok = box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() == btn_open and out_dir:
             os.startfile(out_dir) if hasattr(os, "startfile") else None
 
+    def open_review_dialog(self, auto: bool = False):
+        planned = [t for t in self.redact_page.tasks if t.plan is not None and t.status not in ("失败", "识别中", "处理中")]
+        if not planned:
+            if not auto:
+                QMessageBox.information(self, "暂无识别结果", "当前还没有可复核的识别结果。\n请先点击“开始识别复核”（流程选“先识别复核再导出”）。")
+            return
+        self._collect_all_page_settings()
+        if self.review_dialog is not None:
+            self.review_dialog.close()
+            self.review_dialog = None
+        dlg = ReviewDialog(self, planned, self.settings, parent=self)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        dlg.export_requested.connect(lambda: self.start_apply_from_review(dlg))
+        self.review_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
-            ret = QMessageBox.question(self, "任务进行中", "批量脱敏仍在运行，确定停止并退出吗？")
+            ret = QMessageBox.question(self, "任务进行中", "后台任务仍在运行，确定停止并退出吗？")
             if ret != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
             self.worker.stop()
             self.worker.wait(8000)
+        if self.review_dialog is not None:
+            self.review_dialog.close()
         self._collect_all_page_settings()
+        self.task_store.close()
         event.accept()

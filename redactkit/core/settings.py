@@ -6,8 +6,6 @@ from pathlib import Path
 
 from .schemas import load_presets
 
-APP_DATA_DIRNAME = "RedactKit"
-
 
 def portable_root() -> Path:
     """绿色软件根目录：打包后为 exe 所在目录，开发时为项目根目录。"""
@@ -28,17 +26,25 @@ def default_config() -> dict:
         "entity_types": list(preset["types"]),
         "replacement_mode": "smart",
         "custom_template": "【{label}】",
+        "tag_template_overrides": {},
         "use_rules": True,
         "use_has": False,
         "has_base_url": "http://127.0.0.1:8080/v1",
         "has_model": "HaS_Text",
         "custom_words": [],
+        "custom_replacements": {},
         "custom_word_ignore_case": True,
+        "custom_entities": [],
         "custom_regexes": [
             {"label": "内部项目代号", "pattern": r"PRJ-[A-Z]{2}-\d{4}", "enabled": False},
         ],
+        "regex_timeout": 1.0,
         "ocr_enabled": True,
         "redact_seals": True,
+        "blue_seal_enabled": True,
+        "red_ink_suppress": True,
+        "face_detect_enabled": False,
+        "qr_detect_enabled": False,
         "image_method": "fill",
         "image_color": "#000000",
         "pdf_label_mode": True,
@@ -48,8 +54,25 @@ def default_config() -> dict:
         "suffix_text": "_脱敏",
         "keep_structure": True,
         "write_report": True,
-        "preset_seal_synced": True,
+        "workflow_mode": "review",
+        "scan_concurrency": 2,
+        # AI 接口设置（注意：ai_api_key 永不写入此文件）
+        "ai_provider": "kimi",
+        "ai_base_url": "https://api.moonshot.cn/v1",
+        "ai_model": "moonshot-v1-8k",
+        "ai_vision_model": "",
+        "ai_timeout": 60,
+        "ai_max_retries": 3,
+        "ai_use_proxy": False,
+        "use_ai_text": False,
+        "use_ai_vision": False,
+        "ai_vision_all_pdf": False,
+        "ai_vision_labels": ["人脸", "手写签名", "身份证", "银行卡", "二维码"],
+        "ai_chunk_chars": 3000,
     }
+
+
+SENSITIVE_SETTINGS_KEYS = ("ai_api_key",)
 
 
 class SettingsStore:
@@ -65,6 +88,8 @@ class SettingsStore:
             try:
                 saved = json.loads(self.file.read_text(encoding="utf-8"))
                 if isinstance(saved, dict):
+                    for k in SENSITIVE_SETTINGS_KEYS:
+                        saved.pop(k, None)
                     cfg.update(saved)
             except Exception:
                 pass
@@ -73,6 +98,7 @@ class SettingsStore:
     def save(self, data: dict | None = None) -> None:
         if data is not None:
             self.dict = data
+        clean = {k: v for k, v in self.dict.items() if k not in SENSITIVE_SETTINGS_KEYS}
         tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.dict, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.file)

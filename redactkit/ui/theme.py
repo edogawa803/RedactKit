@@ -353,4 +353,92 @@ QToolTip {{
     padding: 5px 8px;
     border-radius: 5px;
 }}
+QMenu {{
+    background-color: #161B26;
+    border: 1px solid #2E374D;
+    border-radius: 8px;
+    padding: 6px;
+    color: {TEXT};
+}}
+QMenu::item {{
+    background-color: transparent;
+    color: {TEXT};
+    padding: 8px 26px 8px 20px;
+    border-radius: 5px;
+    font-size: 13px;
+}}
+QMenu::item:selected {{
+    background-color: {ACCENT};
+    color: #FFFFFF;
+}}
+QMenu::item:disabled {{
+    color: #59647A;
+}}
+QMenu::separator {{
+    height: 1px;
+    background-color: #283044;
+    margin: 5px 8px;
+}}
+QMenu::right-arrow {{
+    width: 12px;
+    height: 12px;
+}}
+QDialog, QMessageBox {{
+    background-color: #12161F;
+    color: {TEXT};
+}}
+QDialog QLabel, QMessageBox QLabel {{
+    background-color: transparent;
+    color: {TEXT};
+}}
+QDialog QPushButton, QMessageBox QPushButton {{
+    background-color: #1E2536;
+    color: {TEXT};
+    border: 1px solid #34405C;
+    border-radius: 6px;
+    padding: 7px 20px;
+    min-width: 72px;
+}}
+QDialog QPushButton:hover, QMessageBox QPushButton:hover {{
+    background-color: {ACCENT};
+    border-color: {ACCENT};
+    color: #FFFFFF;
+}}
+QDialog QPushButton:default {{
+    background-color: {ACCENT};
+    border-color: {ACCENT};
+    color: #FFFFFF;
+}}
+QListView, QListWidget {{
+    background-color: {BG_INPUT};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 7px;
+    outline: none;
+}}
+QListView::item, QListWidget::item {{
+    padding: 8px 10px;
+    color: {TEXT};
+}}
+QListView::item:selected, QListWidget::item:selected {{
+    background-color: rgba(77, 107, 254, 0.22);
+    color: #FFFFFF;
+}}
+QListView::item:hover, QListWidget::item:hover {{
+    background-color: #1B2232;
+}}
+QSpinBox {{
+    background-color: {BG_INPUT};
+    border: 1px solid #283044;
+    border-radius: 6px;
+    padding: 5px 8px;
+    color: {TEXT};
+}}
+QTextBrowser {{
+    background-color: {BG_INPUT};
+    color: {TEXT};
+    border: 1px solid #232B3D;
+    border-radius: 8px;
+    padding: 8px;
+}}
 """

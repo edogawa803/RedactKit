@@ -8,6 +8,7 @@ dist/
 dist_portable/
 config/
 output/
+/data/
 ui_preview/
 pyinstaller_build.log
 .pytest_cache/

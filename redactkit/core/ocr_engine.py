@@ -1,23 +1,39 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
-_ocr_instance = None
+from .schemas import model_path
+
+_local = threading.local()
 
 
 def get_ocr():
-    global _ocr_instance
-    if _ocr_instance is None:
+    """线程本地独立 RapidOCR 实例，优先加载随包分发的 PP-OCRv4 模型，支持并发扫描。"""
+    ocr = getattr(_local, "ocr_engine", None)
+    if ocr is None:
         from rapidocr_onnxruntime import RapidOCR
-        _ocr_instance = RapidOCR()
-    return _ocr_instance
+
+        det = model_path("ch_PP-OCRv4_det_infer.onnx")
+        rec = model_path("ch_PP-OCRv4_rec_infer.onnx")
+        cls = model_path("ch_ppocr_mobile_v2.0_cls_infer.onnx")
+        if det.exists() and rec.exists():
+            kwargs = {"det_model_path": str(det), "rec_model_path": str(rec)}
+            if cls.exists():
+                kwargs["cls_model_path"] = str(cls)
+            ocr = RapidOCR(**kwargs)
+        else:
+            ocr = RapidOCR()
+        _local.ocr_engine = ocr
+    return ocr
 
 
 @dataclass
 class OCRBox:
-    box: list[list[float]]  # 4 点多边形
+    box: list[list[float]]
     text: str
     score: float
 
@@ -42,20 +58,44 @@ def run_ocr_on_array(img_bgr: np.ndarray) -> list[OCRBox]:
     return boxes
 
 
-def detect_red_seals(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
-    """参考上游 OpenCV 红章检测思路：HSV 双区间红色掩膜 + 形态学闭运算 + 轮廓筛选。"""
+def red_ink_suppression_image(img_bgr: np.ndarray) -> np.ndarray:
+    """将红色印章墨迹涂白，用于二次 OCR 找回被公章压住而漏检的印刷体文字。"""
+    import cv2
+
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    mask1 = cv2.inRange(hsv, (0, 55, 60), (14, 255, 255))
+    mask2 = cv2.inRange(hsv, (155, 55, 60), (180, 255, 255))
+    mask = cv2.bitwise_or(mask1, mask2)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    dilated = cv2.dilate(mask, kernel, iterations=1)
+    out = img_bgr.copy()
+    out[dilated > 0] = (255, 255, 255)
+    return out
+
+
+def detect_color_seals(img_bgr: np.ndarray, red: bool = True, blue: bool = True) -> list[tuple[int, int, int, int]]:
+    """红章与蓝章的 OpenCV 颜色区间 + 椭圆闭运算 + 轮廓筛选检测。"""
     import cv2
 
     h, w = img_bgr.shape[:2]
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
-    mask1 = cv2.inRange(hsv, (0, 70, 70), (12, 255, 255))
-    mask2 = cv2.inRange(hsv, (156, 70, 70), (180, 255, 255))
-    mask = cv2.bitwise_or(mask1, mask2)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    if red:
+        mask1 = cv2.inRange(hsv, (0, 70, 70), (12, 255, 255))
+        mask2 = cv2.inRange(hsv, (156, 70, 70), (180, 255, 255))
+        mask = cv2.bitwise_or(mask, cv2.bitwise_or(mask1, mask2))
+    if blue:
+        # 蓝色印章常见色相区间 H 95~130
+        maskb = cv2.inRange(hsv, (95, 70, 70), (130, 255, 255))
+        mask = cv2.bitwise_or(mask, maskb)
+    if not mask.any():
+        return []
+
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
     closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    min_area = (h * w) * 0.0012  # 至少占页面千分之一点二，过滤红字碎片
+    min_area = (h * w) * 0.0012
     rects: list[tuple[int, int, int, int]] = []
     for c in contours:
         area = cv2.contourArea(c)
@@ -64,7 +104,6 @@ def detect_red_seals(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
         x, y, bw, bh = cv2.boundingRect(c)
         ratio = bw / max(bh, 1)
         fill = area / max(bw * bh, 1)
-        # 圆形/椭圆章：长宽比 0.6~1.6，填充率适中；也允许边缘/骑缝半章（贴近边缘且宽度或高度明显截断）
         touches_edge = x <= 8 or y <= 8 or (x + bw) >= w - 8 or (y + bh) >= h - 8
         if (0.6 <= ratio <= 1.6 and fill >= 0.18) or (touches_edge and max(bw, bh) >= min(h, w) * 0.08 and fill >= 0.12):
             pad = 8
@@ -73,6 +112,138 @@ def detect_red_seals(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
             x1 = min(w, x + bw + pad)
             y1 = min(h, y + bh + pad)
             rects.append((x0, y0, x1, y1))
+    return rects
+
+
+def detect_red_seals(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """保留兼容旧接口。"""
+    return detect_color_seals(img_bgr, red=True, blue=False)
+
+
+_yunet_ascii_cache: Path | None = None
+
+
+def _ensure_ascii_model_file(filename: str) -> Path | None:
+    """OpenCV DNN C++ 在 Windows 下不支持非 ASCII 路径读取 ONNX，复制到纯 ASCII 目录缓存后使用。"""
+    global _yunet_ascii_cache
+    if filename == "face_detection_yunet_2023mar.onnx" and _yunet_ascii_cache is not None:
+        return _yunet_ascii_cache
+
+    src = model_path(filename)
+    if not src.exists():
+        return None
+    raw = src.read_bytes()
+    if str(src).isascii():
+        if filename == "face_detection_yunet_2023mar.onnx":
+            _yunet_ascii_cache = src
+        return src
+
+    import os
+    import tempfile
+    candidates = [
+        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "XiaoHaiRedactModels",
+        Path(tempfile.gettempdir()) / "XiaoHaiRedactModels",
+        Path("C:\\XiaoHaiRedactModels"),
+    ]
+    for d in candidates:
+        target = d / filename
+        if not str(target).isascii():
+            continue
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            if not target.exists() or target.stat().st_size != len(raw):
+                target.write_bytes(raw)
+            if filename == "face_detection_yunet_2023mar.onnx":
+                _yunet_ascii_cache = target
+            return target
+        except OSError:
+            continue
+    return None
+
+
+def _get_face_detector(score: float = 0.65):
+    key = f"yunet_{score:.2f}"
+    fd = getattr(_local, key, None)
+    if fd is None:
+        import cv2
+
+        model = _ensure_ascii_model_file("face_detection_yunet_2023mar.onnx")
+        if model is None:
+            return None
+        fd = cv2.FaceDetectorYN_create(str(model), "", (320, 320), score, 0.3, 5000)
+        setattr(_local, key, fd)
+    return fd
+
+
+def detect_faces_yunet(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """本地 YuNet 轻量人脸检测（离线 MIT 许可模型，CPU 运行）。"""
+    h0, w0 = img_bgr.shape[:2]
+    max_side = 1280
+    scale = min(1.0, max_side / max(w0, h0))
+    if scale < 1.0:
+        import cv2
+        tw, th = max(32, int(w0 * scale)), max(32, int(h0 * scale))
+        small = cv2.resize(img_bgr, (tw, th), interpolation=cv2.INTER_AREA)
+    else:
+        small = img_bgr
+        tw, th = w0, h0
+
+    fd = _get_face_detector(0.65)
+    if fd is None:
+        return []
+    fd.setInputSize((tw, th))
+    _, faces = fd.detect(small)
+    rects: list[tuple[int, int, int, int]] = []
+    if faces is None:
+        return rects
+    inv = 1.0 / scale if scale > 0 else 1.0
+    for f in faces:
+        x, y, bw, bh = float(f[0]), float(f[1]), float(f[2]), float(f[3])
+        if bw < 12 or bh < 12:
+            continue
+        pad_x, pad_y = bw * 0.08, bh * 0.08
+        x0 = max(0, int((x - pad_x) * inv))
+        y0 = max(0, int((y - pad_y) * inv))
+        x1 = min(w0, int((x + bw + pad_x) * inv) + 1)
+        y1 = min(h0, int((y + bh + pad_y) * inv) + 1)
+        rects.append((x0, y0, x1, y1))
+    return rects
+
+
+def detect_qr_codes(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """OpenCV 自带二维码定位（无需解码内容，破损二维码也可定位）。"""
+    import cv2
+
+    detector = getattr(_local, "qr_detector", None)
+    if detector is None:
+        detector = cv2.QRCodeDetector()
+        _local.qr_detector = detector
+
+    h, w = img_bgr.shape[:2]
+    rects: list[tuple[int, int, int, int]] = []
+    try:
+        retval, points = detector.detectMulti(img_bgr)
+        if retval and points is not None:
+            arr = np.asarray(points, dtype=np.float32).reshape(-1, 4, 2)
+            for quad in arr:
+                xs, ys = quad[:, 0], quad[:, 1]
+                x0, x1 = int(xs.min()), int(xs.max())
+                y0, y1 = int(ys.min()), int(ys.max())
+                pad = 10
+                rects.append((max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)))
+    except cv2.error:
+        pass
+
+    if not rects:
+        try:
+            ok, pts = detector.detect(img_bgr)
+            if ok and pts is not None:
+                quad = np.asarray(pts, dtype=np.float32).reshape(-1, 2)
+                xs, ys = quad[:, 0], quad[:, 1]
+                pad = 10
+                rects.append((max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad), min(w, int(xs.max()) + pad), min(h, int(ys.max()) + pad)))
+        except cv2.error:
+            pass
     return rects
 
 

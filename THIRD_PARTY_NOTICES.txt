@@ -1,40 +1,64 @@
-RedactKit 第三方组件许可证说明 (Third-Party Notices)
-=====================================================
+小海脱敏助手 第三方软件与开源模型许可证说明 (Third-Party Notices)
+====================================================================
 
-本项目基于开源生态构建，感谢以下项目与模型作者。
+小海脱敏助手明确遵从其所使用的全部开源代码、预训练模型权重以及外部 API 服务的许可证与服务条款。
+所有随软件离线内置的模型权重均按原始未修改形式分发，完整的对应许可证原文存放于软件包内 licenses/ 目录。
+
+一、随软件内置的离线模型权重（完全离线运行，不联网请求）
+
+1. PP-OCRv4 文字检测与识别模型
+   - 文件：ch_PP-OCRv4_det_infer.onnx, ch_PP-OCRv4_rec_infer.onnx, ch_ppocr_mobile_v2.0_cls_infer.onnx
+   - 上游来源：
+     * PaddleOCR（https://github.com/PaddlePaddle/PaddleOCR）
+     * RapidOCR / rapidocr-onnxruntime（https://github.com/RapidAI/RapidOCR）
+   - 许可证：Apache License 2.0
+   - 版权声明：Copyright (c) PaddlePaddle Authors / Copyright (c) 2021 RapidOCR Authors
+   - 许可证全文：licenses/Apache-2.0-PaddleOCR.txt、licenses/Apache-2.0-RapidOCR.txt
+   - 修改说明：模型权重文件自上游官方 wheel 原样提取，未做修改或再训练；应用层推理代码为独立编写。
+
+2. YuNet 轻量级人脸检测模型
+   - 文件：face_detection_yunet_2023mar.onnx
+   - 上游来源：OpenCV Zoo（https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet），
+     作者 Shiqi Yu 等（论文：Yunet: A tiny millisecond-level face detector, 2023）。
+   - 许可证：MIT License（模型所在目录 models/face_detection_yunet 内 LICENSE 明确声明 MIT）
+   - 版权声明：Copyright (c) 2020 Shiqi Yu <shiqi.yu@gmail.com>
+   - 许可证全文：licenses/MIT-YuNet.txt
+   - 修改说明：ONNX 权重文件原样分发，未修改。
+
+二、上游参考与核心第三方库
 
 1. DataInfra-RedactionEverything (https://github.com/ttttccxxui/DataInfra-RedactionEverything)
    - 许可证：MIT License (Copyright (c) 2026 TracyWang95)
-   - 使用内容：行业 Schema 标签体系（entity_types / presets）、HaS Text NER 提示词模板、替换策略（SMART / MASK / STRUCTURED）与 OpenCV 红章检测设计思路。
-   - 原仓库 MIT LICENSE 全文见本项目 LICENSE 文件。
-   - 注意：上游 README 提示，上游完整 GPU 方案中的部分第三方组件有独立许可（如 LocateAnything-3B 权重为 NVIDIA 非商用许可、PyMuPDF 为 AGPL-3.0）。本软件默认离线模式不内置 LocateAnything 权重。
+   - 使用内容：行业 Schema 标签体系、预设、替换策略与 HaS 提示词设计思路。
+   - 许可证全文：licenses/MIT-DataInfra-RedactionEverything.txt（同项目 LICENSE）
+   - 说明：本软件默认离线模式不包含上游 GPU 方案中的 LocateAnything-3B 权重；若用户自行通过上游后端使用该模型，须自行遵守其 NVIDIA 非商用许可。
 
-2. HaS_Text_0209_0.6B (https://huggingface.co/xuanwulab/HaS_Text_0209_0.6B)
-   - 许可证：MIT License
-   - 说明：仅当用户在“引擎与模型”页主动启用并连接外部已部署的 HaS vLLM 服务时调用；本软件不分发该模型权重。
+2. HaS_Text_0209_0.6B（仅当用户主动开启 HaS 服务并连接外部部署的模型时调用）
+   - 模型权重许可证：MIT License（腾讯玄武实验室 xuanwulab）
+   - 本软件不分发 HaS 模型权重。
 
 3. PyMuPDF / MuPDF (https://github.com/pymupdf/PyMuPDF)
    - 许可证：AGPL-3.0（Artifex 另售商业许可）。
    - 用途：PDF 文本解析、redaction annotations 物理脱敏、扫描页渲染。
-   - 商业闭源分发提示：若将本软件打包二进制用于闭源商业交付，请自行履行 AGPL-3.0 义务或向 Artifex 购买商业许可。
+   - 商业提示：闭源商业分发需履行 AGPL-3.0 义务或向 Artifex 购买商业许可。
 
-4. RapidOCR / rapidocr-onnxruntime 与 PP-OCR 模型 (https://github.com/RapidAI/RapidOCR, https://github.com/PaddlePaddle/PaddleOCR)
-   - 许可证：Apache-2.0
-   - 用途：本地图片与扫描 PDF 的文字检测与识别（ONNX Runtime 推理）。
+4. PySide6 / Qt for Python (https://www.qt.io)
+   - 许可证：LGPL-3.0 / GPL-3.0 / Commercial。本软件通过动态链接使用 Qt 库，用户可替换 Qt 动态库以满足 LGPL 要求。
 
-5. ONNX Runtime (https://github.com/microsoft/onnxruntime)
-   - 许可证：MIT License
+5. RapidOCR (Python 推理代码库) / ONNX Runtime / OpenCV / python-docx / openpyxl / Pillow / regex / requests
+   - rapidocr-onnxruntime: Apache-2.0
+   - onnxruntime: MIT
+   - opencv-python: Apache-2.0
+   - python-docx: MIT
+   - openpyxl: MIT
+   - Pillow: HPND (MIT-CMU)
+   - regex: Apache-2.0
+   - requests: Apache-2.0
 
-6. PySide6 / Qt for Python (https://www.qt.io)
-   - 许可证：LGPL-3.0 / GPL-3.0 / Commercial
-   - 动态链接使用 Qt 库，用户可替换 Qt 动态库以满足 LGPL 要求。
+三、外部在线 AI API 服务条款（用户自行填写 API Key 调用，本软件不捆绑其模型权重）
 
-7. python-docx / openpyxl
-   - python-docx: MIT License
-   - openpyxl: MIT License
+- Kimi / Moonshot（月之暗面）：使用须遵守月之暗面开放平台服务协议与内容规范。
+- DeepSeek：使用须遵守 DeepSeek 开放平台服务条款。
+- OpenAI GPT：使用须遵守 OpenAI 服务条款与使用政策。
 
-8. OpenCV (opencv-python)
-   - 许可证：Apache-2.0
-
-9. Pillow
-   - 许可证：HPND (MIT-CMU)
+凡启用云端 API 的识别功能，未脱敏的原文文本或页面图像会发送至用户配置的 API 服务地址。请在确认材料保密合规要求后再使用云端接口；涉及敏感卷宗时建议使用纯本地离线模式或内网自建模型服务。

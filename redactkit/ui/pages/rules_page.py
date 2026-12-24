@@ -150,6 +150,8 @@ class RulesPage(QWidget):
         self.tabs.addTab(self._build_schema_tab(), "Schema 识别项")
         self.tabs.addTab(self._build_words_tab(), "自定义敏感词库")
         self.tabs.addTab(self._build_regex_tab(), "自定义正则规则")
+        self.tabs.addTab(self._build_custom_sem_tab(), "固定替换与自定义标签")
+        self.tabs.addTab(self._build_tag_tpl_tab(), "标签模板自定义")
         body.addWidget(self.tabs, 1)
         root.addLayout(body, 1)
 
@@ -289,6 +291,124 @@ class RulesPage(QWidget):
         tl.addWidget(self.test_result)
         lay.addWidget(test_box)
         return w
+
+    def _build_custom_sem_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(10)
+
+        top_box = QFrame()
+        top_box.setObjectName("card")
+        tl = QVBoxLayout(top_box)
+        tl.setContentsMargins(12, 10, 12, 10)
+        t1 = QLabel("固定替换映射（指定词 A → 固定替换为 B，最高优先级）")
+        t1.setObjectName("cardTitle")
+        self.repl_map_table = QTableWidget(0, 2)
+        self.repl_map_table.setHorizontalHeaderLabels(["原文中的敏感词（精确匹配）", "固定替换为"])
+        self.repl_map_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.repl_map_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.repl_map_table.setMinimumHeight(120)
+        rb = QHBoxLayout()
+        b_add = QPushButton("＋ 添加映射")
+        b_del = QPushButton("删除选中行")
+        self._btn_del_pair = b_del
+        b_del.setObjectName("ghostBtn")
+        b_add.clicked.connect(lambda: self._add_pair_row("", ""))
+        b_del.clicked.connect(self._del_table_row)
+        rb.addWidget(b_add)
+        rb.addWidget(b_del)
+        rb.addStretch(1)
+        tl.addWidget(t1)
+        tl.addWidget(self.repl_map_table)
+        tl.addLayout(rb)
+        lay.addWidget(top_box)
+
+        bot_box = QFrame()
+        bot_box.setObjectName("card")
+        bl = QVBoxLayout(bot_box)
+        bl.setContentsMargins(12, 10, 12, 10)
+        t2 = QLabel("自定义语义标签（用于 AI NER 或 HaS 语义识别，可填写判定说明引导模型）")
+        t2.setObjectName("cardTitle")
+        self.sem_table = QTableWidget(0, 3)
+        self.sem_table.setHorizontalHeaderLabels(["启用", "标签名称（如：商业秘密密级）", "识别说明 / 判定标准"])
+        self.sem_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.sem_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.sem_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.sem_table.setMinimumHeight(120)
+        sb = QHBoxLayout()
+        sb_add = QPushButton("＋ 添加语义标签")
+        sb_del = QPushButton("删除选中行")
+        sb_del.setObjectName("ghostBtn")
+        sb_add.clicked.connect(self._add_sem_row_default)
+        sb_del.clicked.connect(self._del_table_row)
+        sb.addWidget(sb_add)
+        sb.addWidget(sb_del)
+        sb.addStretch(1)
+        bl.addWidget(t2)
+        bl.addWidget(self.sem_table)
+        bl.addLayout(sb)
+        lay.addWidget(bot_box)
+        return w
+
+    def _build_tag_tpl_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+        tip = QLabel(
+            "自定义结构化标签模板（仅对“结构化标签”替换方式生效）：每行写一条，格式为 类型ID = 模板。\n"
+            "模板支持变量 {index}（三位序号）与 {label}（中文类型名）。示例：\n"
+            "PERSON = <当事人[{index}]>\nPHONE = <联系方式-{index}>"
+        )
+        tip.setObjectName("mutedLabel")
+        tip.setWordWrap(True)
+        self.tag_tpl_edit = QPlainTextEdit()
+        self.tag_tpl_edit.setPlaceholderText("PERSON = <当事人[{index}]>\nINSTITUTION_NAME = <涉案单位[{index}]>")
+        bar = QHBoxLayout()
+        b_fill = QPushButton("填入当前已勾选类型的默认模板供修改")
+        b_fill.setObjectName("ghostBtn")
+        b_clear = QPushButton("清空覆盖（恢复全部默认模板）")
+        b_clear.setObjectName("ghostBtn")
+        b_fill.clicked.connect(self._fill_default_tag_templates)
+        b_clear.clicked.connect(self.tag_tpl_edit.clear)
+        bar.addWidget(b_fill)
+        bar.addWidget(b_clear)
+        bar.addStretch(1)
+        lay.addWidget(tip)
+        lay.addWidget(self.tag_tpl_edit, 1)
+        lay.addLayout(bar)
+        return w
+
+    def _add_pair_row(self, src: str, dst: str):
+        r = self.repl_map_table.rowCount()
+        self.repl_map_table.insertRow(r)
+        self.repl_map_table.setItem(r, 0, QTableWidgetItem(src))
+        self.repl_map_table.setItem(r, 1, QTableWidgetItem(dst))
+
+    def _add_sem_row_default(self):
+        self._add_sem_row(True, "", "")
+
+    def _add_sem_row(self, enabled: bool, name: str, desc: str):
+        r = self.sem_table.rowCount()
+        self.sem_table.insertRow(r)
+        chk = QCheckBox()
+        chk.setChecked(enabled)
+        self.sem_table.setCellWidget(r, 0, chk)
+        self.sem_table.setItem(r, 1, QTableWidgetItem(name))
+        self.sem_table.setItem(r, 2, QTableWidgetItem(desc))
+
+    def _del_table_row(self):
+        sender = self.sender()
+        tbl = self.repl_map_table if sender is self._btn_del_pair else self.sem_table
+        rows = sorted({i.row() for i in tbl.selectedIndexes()}, reverse=True)
+        for r in rows:
+            tbl.removeRow(r)
+
+    def _fill_default_tag_templates(self):
+        from ...core.schemas import tag_template
+        lines = [f"{tid} = {tag_template(tid)}" for tid in sorted(self.et_data.keys()) if self._item_nodes.get(tid) and self._item_nodes[tid].checkState(0) == Qt.CheckState.Checked]
+        self.tag_tpl_edit.setPlainText("\n".join(lines))
 
     # ---- logic ----
     def _update_preset_desc(self, idx):
@@ -455,6 +575,17 @@ class RulesPage(QWidget):
         for item in s.get("custom_regexes", []):
             self._add_regex_row(item.get("label", "自定义"), item.get("pattern", ""), item.get("enabled", True))
 
+        self.repl_map_table.setRowCount(0)
+        for k, v in (s.get("custom_replacements") or {}).items():
+            self._add_pair_row(str(k), str(v))
+
+        self.sem_table.setRowCount(0)
+        for c in (s.get("custom_entities") or []):
+            self._add_sem_row(c.get("enabled", True), c.get("name", ""), c.get("description", ""))
+
+        overrides = s.get("tag_template_overrides") or {}
+        self.tag_tpl_edit.setPlainText("\n".join(f"{k} = {v}" for k, v in overrides.items()))
+
     def save_to_settings(self, s: dict):
         s["entity_types"] = self._selected_types()
         for key, rb in self._radio_map.items():
@@ -467,3 +598,30 @@ class RulesPage(QWidget):
         s["pdf_label_mode"] = self.chk_pdf_label.isChecked()
         s["custom_words"] = list(dict.fromkeys(l.strip() for l in self.words_edit.toPlainText().splitlines() if l.strip()))
         s["custom_regexes"] = self._collect_regexes()
+
+        repl_map = {}
+        for r in range(self.repl_map_table.rowCount()):
+            a = self.repl_map_table.item(r, 0)
+            b = self.repl_map_table.item(r, 1)
+            if a and a.text().strip():
+                repl_map[a.text().strip()] = b.text() if b else ""
+        s["custom_replacements"] = repl_map
+
+        sems = []
+        for r in range(self.sem_table.rowCount()):
+            w = self.sem_table.cellWidget(r, 0)
+            ni = self.sem_table.item(r, 1)
+            di = self.sem_table.item(r, 2)
+            name = ni.text().strip() if ni else ""
+            if name:
+                sems.append({"enabled": bool(w.isChecked()) if w else True, "name": name, "description": di.text().strip() if di else ""})
+        s["custom_entities"] = sems
+
+        overrides = {}
+        for line in self.tag_tpl_edit.toPlainText().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if k and v:
+                    overrides[k] = v
+        s["tag_template_overrides"] = overrides

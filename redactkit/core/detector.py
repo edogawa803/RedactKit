@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import re
 
+import regex as safe_regex
+
+from .ai_client import AIClient, load_api_key
 from .has_client import HaSClient
-from .patterns import run_builtin_rules
+from .patterns import NAME_STOPWORDS, run_builtin_rules
 from .replacer import MatchItem, select_non_overlapping
+from .schemas import load_entity_types
 
 
 class Detector:
@@ -13,13 +17,36 @@ class Detector:
         self.entity_types: set[str] = set(settings.get("entity_types") or [])
         self.mode: str = settings.get("replacement_mode", "smart")
         self.custom_template: str = settings.get("custom_template", "【{label}】")
+        self.tag_overrides: dict = settings.get("tag_template_overrides", {}) or {}
         self.use_rules: bool = settings.get("use_rules", True)
         self.use_has: bool = settings.get("use_has", False)
         self.has_base_url: str = settings.get("has_base_url", "http://127.0.0.1:8080/v1")
         self.has_model: str = settings.get("has_model", "HaS_Text")
+        self.use_ai: bool = bool(settings.get("use_ai_text", False))
+        self.ai_base_url: str = settings.get("ai_base_url", "")
+        self.ai_model: str = settings.get("ai_model", "")
+        self.ai_vision_model: str = settings.get("ai_vision_model", "") or self.ai_model
+        self.ai_timeout: int = int(settings.get("ai_timeout", 60) or 60)
+        self.ai_max_retries: int = int(settings.get("ai_max_retries", 3) or 3)
+        self.ai_use_proxy: bool = bool(settings.get("ai_use_proxy", False))
+        self.ai_chunk_chars: int = int(settings.get("ai_chunk_chars", 3000) or 3000)
+        # 优先用内存中已传入的 api_key，否则从 Windows 凭据管理器读取
+        self.ai_api_key: str = settings.get("ai_api_key") or load_api_key(settings.get("ai_provider", "custom"))
+
         self.custom_words: list[str] = [w.strip() for w in settings.get("custom_words", []) if w and w.strip()]
+        self.custom_replacements: dict[str, str] = settings.get("custom_replacements", {}) or {}
+        self.custom_entities: list[dict] = [c for c in (settings.get("custom_entities") or []) if c.get("enabled", True) and (c.get("name") or "").strip()]
         self.custom_regexes: list[dict] = settings.get("custom_regexes", []) or []
+        self.regex_timeout: float = float(settings.get("regex_timeout", 1.0) or 1.0)
+
         self._has_client: HaSClient | None = None
+        self._ai_client: AIClient | None = None
+        self.errors: list[str] = []
+        self.regex_timeouts: int = 0
+
+    def make_context(self):
+        from .replacer import RedactionContext
+        return RedactionContext(mode=self.mode, custom_template=self.custom_template, tag_overrides=self.tag_overrides)
 
     @property
     def has_client(self) -> HaSClient:
@@ -27,18 +54,94 @@ class Detector:
             self._has_client = HaSClient(self.has_base_url, self.has_model)
         return self._has_client
 
-    def detect(self, text: str, use_has: bool | None = None) -> list[MatchItem]:
+    def get_ai_client(self) -> AIClient:
+        if self._ai_client is None:
+            self._ai_client = AIClient(
+                base_url=self.ai_base_url,
+                api_key=self.ai_api_key,
+                model=self.ai_model,
+                timeout=self.ai_timeout,
+                max_retries=self.ai_max_retries,
+                use_proxy=self.ai_use_proxy,
+            )
+        return self._ai_client
+
+    def type_defs(self) -> list[dict]:
+        et = load_entity_types()
+        defs = []
+        for tid in sorted(self.entity_types):
+            cfg = et.get(tid)
+            if cfg:
+                defs.append({"id": tid, "name": cfg.get("name", tid), "description": cfg.get("description", "")})
+        for c in self.custom_entities:
+            name = c["name"].strip()
+            defs.append({"id": f"CUSTOM_SEM:{name}", "name": name, "description": c.get("description", "")})
+        return defs
+
+    def resolve_ai_type(self, raw_type: str) -> str | None:
+        raw = (raw_type or "").strip()
+        if not raw:
+            return None
+        low = raw.lower()
+        if raw in self.entity_types:
+            return raw
+        for d in self.type_defs():
+            if raw == d["id"] or raw == d["name"] or low == d["id"].lower():
+                return d["id"]
+        # 若模型返回了 CUSTOM_SEM:xxx 前缀剥掉的情况
+        if low.startswith("custom_sem:"):
+            cand = raw.split(":", 1)[1].strip()
+            for c in self.custom_entities:
+                if c["name"].strip() == cand:
+                    return f"CUSTOM_SEM:{cand}"
+        return None
+
+    def detect_ai_only(self, text: str) -> list[MatchItem]:
+        defs = self.type_defs()
+        if not defs or not self.ai_base_url.strip():
+            return []
+        client = self.get_ai_client()
+        matches: list[MatchItem] = []
+        for seg_start, seg_text in self._chunk_text(text, self.ai_chunk_chars, overlap=120):
+            items = client.ner(seg_text, defs)
+            for it in items:
+                type_id = self.resolve_ai_type(it["type"])
+                if not type_id:
+                    continue
+                val = it["text"]
+                cg = it.get("coref")
+                if cg and type_id.startswith("CUSTOM_SEM"):
+                    pass
+                for m in re.finditer(re.escape(val), seg_text):
+                    matches.append(MatchItem(seg_start + m.start(), seg_start + m.end(), type_id, val, "ai", group_key=cg or None))
+        return matches
+
+    def detect(
+        self,
+        text: str,
+        use_has: bool | None = None,
+        use_ai: bool | None = None,
+        use_rules: bool | None = None,
+    ) -> list[MatchItem]:
         if not text:
             return []
         matches: list[MatchItem] = []
 
-        # 1. 自定义敏感词（字面精确匹配，支持忽略大小写）
+        # 1. 自定义精确替换表（词 A -> 指定替换 B），最高优先级
+        replace_pairs: set[tuple[str, str]] = set()
+        for src_w, dst_w in self.custom_replacements.items():
+            if src_w and src_w.strip():
+                for m in re.finditer(re.escape(src_w.strip()), text):
+                    matches.append(MatchItem(m.start(), m.end(), "CUSTOM_WORD", text[m.start():m.end()], "custom_word", fixed_rep=str(dst_w)))
+                    replace_pairs.add((src_w.strip(), "1"))
+
+        # 2. 自定义敏感词（不重复添加已被上面覆盖的纯位置）
         for word in self.custom_words:
             flags = re.IGNORECASE if self.settings.get("custom_word_ignore_case", True) else 0
             for m in re.finditer(re.escape(word), text, flags=flags):
                 matches.append(MatchItem(m.start(), m.end(), "CUSTOM_WORD", text[m.start():m.end()], "custom_word"))
 
-        # 2. 自定义正则（捕获组 1 作为脱敏范围，无捕获组则整体脱敏）
+        # 3. 自定义正则（带超时保护，防止 ReDoS 卡死）
         for item in self.custom_regexes:
             if not item.get("enabled", True):
                 continue
@@ -47,45 +150,68 @@ class Detector:
             if not pat:
                 continue
             try:
-                compiled = re.compile(pat)
-            except re.error:
-                continue
-            for m in compiled.finditer(text):
-                if m.lastindex and m.group(1) is not None:
-                    s, e = m.start(1), m.end(1)
-                else:
-                    s, e = m.span()
-                if e > s:
-                    matches.append(MatchItem(s, e, f"CUSTOM:{label}", text[s:e], "custom_regex"))
+                compiled = safe_regex.compile(pat)
+                try:
+                    iterator = compiled.finditer(text, timeout=self.regex_timeout)
+                    for m in iterator:
+                        if m.lastindex and m.group(1) is not None:
+                            s, e = m.start(1), m.end(1)
+                        else:
+                            s, e = m.span()
+                        if e > s:
+                            matches.append(MatchItem(s, e, f"CUSTOM:{label}", text[s:e], "custom_regex"))
+                except Exception as inner_exc:
+                    if "Timeout" in type(inner_exc).__name__ or "timeout" in str(inner_exc).lower():
+                        self.regex_timeouts += 1
+                        self.errors.append(f"自定义正则「{label}」匹配超时，已自动跳过该规则保护系统")
+            except Exception as exc:
+                self.errors.append(f"自定义正则「{label}」编译失败：{exc}")
 
-        # 3. 内置规则
-        if self.use_rules:
+        # 4. 内置规则
+        do_rules = self.use_rules if use_rules is None else use_rules
+        if do_rules:
             matches.extend(run_builtin_rules(text, self.entity_types))
 
-        # 4. HaS 语义 NER（可选）
+        # 5. HaS 语义 NER
         do_has = self.use_has if use_has is None else use_has
-        if do_has and self.entity_types:
-            has_targets = sorted(self.entity_types)
-            # 分批，避免单次 prompt 类型过多导致输出截断（与上游 pre-batching 思路一致）
+        if do_has and (self.entity_types or self.custom_entities):
+            built_in = sorted(self.entity_types)
+            sem_names = [c["name"].strip() for c in self.custom_entities]
+            has_targets = built_in + sem_names
+            extra_guidance = [
+                {"type": c["name"].strip(), "label": c["name"].strip(), "description": c.get("description", "")}
+                for c in self.custom_entities
+            ]
             batch_size = 24
             for i in range(0, len(has_targets), batch_size):
                 chunk = has_targets[i:i + batch_size]
-                # 长文本切块，保持上下文窗口安全
                 for seg_start, seg_text in self._chunk_text(text, 2200):
-                    result = self.has_client.ner(seg_text, chunk)
-                    for type_id, values in result.items():
+                    try:
+                        result = self.has_client.ner(seg_text, chunk, extra_guidance=extra_guidance)
+                    except Exception as exc:
+                        self.errors.append(f"HaS NER 请求失败：{exc}")
+                        continue
+                    for t_key, values in result.items():
+                        mapped_tid = t_key if t_key in self.entity_types else (f"CUSTOM_SEM:{t_key}" if t_key in sem_names else t_key)
                         for val in values:
                             val = val.strip()
                             if not val:
                                 continue
                             for m in re.finditer(re.escape(val), seg_text):
-                                matches.append(MatchItem(seg_start + m.start(), seg_start + m.end(), type_id, val, "has"))
+                                matches.append(MatchItem(seg_start + m.start(), seg_start + m.end(), mapped_tid, val, "has"))
 
-        # 5. 人名指代补全：上下文已确认的人名（如“原告：张伟”），在全文其余位置一并识别
-        if self.use_rules and "PERSON" in self.entity_types:
+        # 6. AI 通用大模型 NER
+        do_ai = self.use_ai if use_ai is None else use_ai
+        if do_ai:
+            try:
+                matches.extend(self.detect_ai_only(text))
+            except Exception as exc:
+                self.errors.append(f"AI NER 请求失败（已回退本地结果）：{exc}")
+
+        # 7. 人名指代补全：上下文已确认的人名在全文其余位置一并识别
+        if do_rules and "PERSON" in self.entity_types:
             known_names = {m.text for m in matches if m.type_id == "PERSON" and m.source == "context" and 2 <= len(m.text) <= 4}
             if known_names:
-                from .patterns import NAME_STOPWORDS
                 existing_person = {(m.start, m.end) for m in matches if m.type_id == "PERSON"}
                 for name in sorted(known_names):
                     if name in NAME_STOPWORDS:
@@ -97,7 +223,7 @@ class Detector:
         return select_non_overlapping(matches)
 
     @staticmethod
-    def _chunk_text(text: str, max_chars: int):
+    def _chunk_text(text: str, max_chars: int, overlap: int = 0):
         if len(text) <= max_chars:
             yield 0, text
             return
@@ -106,9 +232,10 @@ class Detector:
         while start < n:
             end = min(n, start + max_chars)
             if end < n:
-                # 优先在段落或句号后切分
                 nl = max(text.rfind("\n", start + max_chars // 2, end), text.rfind("。", start + max_chars // 2, end))
                 if nl > start:
                     end = nl + 1
             yield start, text[start:end]
-            start = end
+            if end >= n:
+                break
+            start = max(start + 1, end - overlap)

@@ -19,7 +19,7 @@ from ..theme import ACCENT, DANGER, SUCCESS, TEXT, TEXT_MUTED, TEXT_SEC, WARN
 
 STATUS_COLORS = {
     "待处理": TEXT_SEC, "处理中": ACCENT, "已完成": SUCCESS,
-    "失败": DANGER, "已取消": WARN,
+    "失败": DANGER, "已取消": WARN, "识别中": ACCENT, "待复核": WARN, "导出中": ACCENT,
 }
 
 
@@ -50,7 +50,7 @@ class DropBanner(QFrame):
         text_col.setSpacing(3)
         self.title = QLabel("拖拽文件或整个文件夹到此处")
         self.title.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {TEXT}; background: transparent; border: none;")
-        sub = QLabel("支持 PDF（含扫描件）、Word(.docx)、Excel(.xlsx)、图片、TXT / CSV 等  ·  全程本地处理，不上传任何数据")
+        sub = QLabel("支持 PDF（含扫描件）、Word(.docx)、Excel(.xlsx)、图片、TXT / CSV 等  ·  默认本地离线处理，开启外部 AI 时会明确提示外传")
         sub.setObjectName("mutedLabel")
         sub.setStyleSheet("background: transparent; border: none;")
         text_col.addWidget(self.title)
@@ -90,6 +90,8 @@ class RedactPage(QWidget):
     start_requested = Signal()
     stop_requested = Signal()
     preset_changed = Signal(str)
+    review_requested = Signal()
+    retry_failed_requested = Signal()
 
     def __init__(self, main_window):
         super().__init__(main_window)
@@ -137,6 +139,17 @@ class RedactPage(QWidget):
         header.addSpacing(10)
         header.addWidget(mode_lbl)
         header.addWidget(self.mode_combo)
+
+        wf_lbl = QLabel("流程")
+        wf_lbl.setObjectName("mutedLabel")
+        self.workflow_combo = QComboBox()
+        self.workflow_combo.addItem("先识别复核再导出", "review")
+        self.workflow_combo.addItem("一键直接脱敏", "direct")
+        self.workflow_combo.setMinimumWidth(145)
+        self.workflow_combo.currentIndexChanged.connect(self._on_workflow_changed)
+        header.addSpacing(10)
+        header.addWidget(wf_lbl)
+        header.addWidget(self.workflow_combo)
         root.addLayout(header)
 
         # Stat cards
@@ -170,6 +183,10 @@ class RedactPage(QWidget):
         self.filter_edit.textChanged.connect(self._apply_filter)
         tool.addWidget(self.btn_remove)
         tool.addWidget(self.btn_clear)
+        self.btn_retry_failed = QPushButton("重跑失败项")
+        self.btn_retry_failed.setObjectName("ghostBtn")
+        self.btn_retry_failed.clicked.connect(self.retry_failed_requested.emit)
+        tool.addWidget(self.btn_retry_failed)
         tool.addStretch(1)
         tool.addWidget(self.filter_edit)
         self.btn_remove.clicked.connect(self.remove_selected)
@@ -256,7 +273,12 @@ class RedactPage(QWidget):
         prog_col.addWidget(self.status_label)
         run_row.addLayout(prog_col, 1)
 
-        self.btn_run = QPushButton("开始批量脱敏")
+        self.btn_review = QPushButton("复核与导出")
+        self.btn_review.setMinimumHeight(40)
+        self.btn_review.clicked.connect(self.review_requested.emit)
+        run_row.addWidget(self.btn_review)
+
+        self.btn_run = QPushButton("开始识别复核")
         self.btn_run.setObjectName("primaryBtn")
         self.btn_run.setMinimumHeight(40)
         self.btn_run.setMinimumWidth(170)
@@ -287,6 +309,11 @@ class RedactPage(QWidget):
         self.mode_combo.blockSignals(True)
         self.mode_combo.setCurrentIndex(max(0, midx))
         self.mode_combo.blockSignals(False)
+        widx = self.workflow_combo.findData(s.get("workflow_mode", "review"))
+        self.workflow_combo.blockSignals(True)
+        self.workflow_combo.setCurrentIndex(max(0, widx))
+        self.workflow_combo.blockSignals(False)
+        self._update_run_button_text()
         self._refresh_output_preview()
 
     def save_to_settings(self, s: dict):
@@ -298,6 +325,7 @@ class RedactPage(QWidget):
         if self.preset_combo.currentData() != "custom":
             s["preset_id"] = self.preset_combo.currentData()
         s["replacement_mode"] = self.mode_combo.currentData()
+        s["workflow_mode"] = self.workflow_combo.currentData()
 
     def _on_preset_combo(self, index: int):
         pid = self.preset_combo.itemData(index)
@@ -351,14 +379,18 @@ class RedactPage(QWidget):
         incoming = collect_files_from_paths(paths, keep_structure=True)
         existing = {str(t.src).lower() for t in self.tasks}
         added = 0
+        added_tasks = []
         for t in incoming:
             if str(t.src).lower() in existing:
                 continue
             t.rel_dir = Path() if (not keep and t.rel_dir != Path()) else t.rel_dir
             self.tasks.append(t)
             existing.add(str(t.src).lower())
+            added_tasks.append(t)
             added += 1
         self._rebuild_table()
+        if added_tasks and hasattr(self.mw, "on_tasks_added"):
+            self.mw.on_tasks_added(added_tasks)
         if added:
             self.mw.log(f"已添加 {added} 个文件到队列，当前共 {len(self.tasks)} 个文件")
             self.status_label.setText(f"已就绪：队列中共 {len(self.tasks)} 个文件，点击“开始批量脱敏”运行")
@@ -367,11 +399,15 @@ class RedactPage(QWidget):
         if self.is_running:
             return
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
+        removed_paths = []
         for r in rows:
             if 0 <= r < len(self.table_items_view):
                 t = self.table_items_view[r]
                 if t in self.tasks:
                     self.tasks.remove(t)
+                    removed_paths.append(str(t.src))
+        if removed_paths and hasattr(self.mw, "on_tasks_removed"):
+            self.mw.on_tasks_removed(removed_paths)
         self._rebuild_table()
 
     def clear_tasks(self):
@@ -380,6 +416,8 @@ class RedactPage(QWidget):
         self.tasks.clear()
         self.table.setRowCount(0)
         self.table_items_view = []
+        if hasattr(self.mw, "on_queue_cleared"):
+            self.mw.on_queue_cleared()
         self._update_stats()
         self.progress.setValue(0)
         self.status_label.setText("就绪 — 添加文件后即可开始批量脱敏")
@@ -503,12 +541,27 @@ class RedactPage(QWidget):
         else:
             self.start_requested.emit()
 
+    def _on_workflow_changed(self, _idx=None):
+        self._update_run_button_text()
+
+    def _update_run_button_text(self):
+        if self.is_running:
+            return
+        is_review = self.workflow_combo.currentData() == "review"
+        self.btn_run.setText("开始识别复核" if is_review else "开始批量脱敏")
+        self.btn_review.setEnabled(True)
+
     def set_running(self, running: bool):
         self.is_running = running
-        self.btn_run.setText("停止任务" if running else "开始批量脱敏")
+        self.btn_run.setText("停止任务" if running else "")
+        if not running:
+            self._update_run_button_text()
         self.btn_run.setObjectName("dangerBtn" if running else "primaryBtn")
         self.btn_run.style().unpolish(self.btn_run)
         self.btn_run.style().polish(self.btn_run)
         self.btn_remove.setDisabled(running)
         self.btn_clear.setDisabled(running)
+        self.btn_retry_failed.setDisabled(running)
+        self.btn_review.setDisabled(running)
         self.preset_combo.setDisabled(running)
+        self.workflow_combo.setDisabled(running)

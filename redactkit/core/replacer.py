@@ -21,14 +21,17 @@ class MatchItem:
     type_id: str
     text: str
     source: str = "rule"
+    group_key: str | None = None
+    fixed_rep: str | None = None
 
 
 class RedactionContext:
-    """同一原文在整个文件内映射为同一替换值，与上游 RedactionContext 行为一致。"""
+    """同一实体（或同一 coref 指代组）在整个文件内映射为同一替换值。"""
 
-    def __init__(self, mode: str = "smart", custom_template: str = "【{label}】"):
+    def __init__(self, mode: str = "smart", custom_template: str = "【{label}】", tag_overrides: dict | None = None):
         self.mode = mode
         self.custom_template = custom_template or "【{label}】"
+        self.tag_overrides = tag_overrides or {}
         self.entity_map: dict[str, str] = {}
         self.type_counters: dict[str, int] = {}
 
@@ -36,8 +39,11 @@ class RedactionContext:
         self.type_counters[type_id] = self.type_counters.get(type_id, 0) + 1
         return self.type_counters[type_id]
 
-    def get_replacement(self, type_id: str, text: str) -> str:
-        key = f"{type_id}\x00{text}"
+    def get_replacement(self, type_id: str, text: str, group_key: str | None = None) -> str:
+        if group_key:
+            key = f"{type_id}\x00g:{group_key}"
+        else:
+            key = f"{type_id}\x00{text}"
         if key in self.entity_map:
             return self.entity_map[key]
 
@@ -45,7 +51,8 @@ class RedactionContext:
             replacement = self._mask(type_id, text)
         elif self.mode == "structured":
             idx = self._next_index(type_id)
-            replacement = tag_template(type_id).replace("{index}", f"{idx:03d}")
+            tpl = self.tag_overrides.get(type_id) or tag_template(type_id)
+            replacement = tpl.replace("{index}", f"{idx:03d}").replace("{label}", type_label(type_id))
         elif self.mode == "custom":
             idx = self._next_index(type_id)
             replacement = (
@@ -76,8 +83,10 @@ class RedactionContext:
 
     def apply_to_text(self, text: str, matches: list[MatchItem]) -> tuple[str, int]:
         non_overlap = select_non_overlapping(matches)
-        # 先按阅读顺序预分配编号，保证序号从前往后递增
-        reps = [self.get_replacement(m.type_id, m.text) for m in non_overlap]
+        reps = [
+            m.fixed_rep if m.fixed_rep is not None else self.get_replacement(m.type_id, m.text, m.group_key)
+            for m in non_overlap
+        ]
         for m, rep in zip(reversed(non_overlap), reversed(reps)):
             text = text[:m.start] + rep + text[m.end:]
         return text, len(non_overlap)
@@ -85,7 +94,7 @@ class RedactionContext:
 
 def select_non_overlapping(matches: list[MatchItem]) -> list[MatchItem]:
     """优先保留更长、更具体的匹配，去除区间重叠。"""
-    priority = {"custom_word": 0, "custom_regex": 1, "context": 2, "rule": 3, "has": 4}
+    priority = {"custom_word": 0, "custom_regex": 1, "context": 2, "rule": 3, "ai": 3, "has": 4}
     ordered = sorted(
         matches,
         key=lambda m: (-(m.end - m.start), priority.get(m.source, 5), m.start),

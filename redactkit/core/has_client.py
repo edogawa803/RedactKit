@@ -89,7 +89,7 @@ class HaSClient:
             pass
         return self.model
 
-    def ner(self, text: str, entity_types: list[str], guidance: bool = True) -> dict[str, list[str]]:
+    def ner(self, text: str, entity_types: list[str], guidance: bool = True, extra_guidance: list[dict] | None = None) -> dict[str, list[str]]:
         if not text.strip() or not entity_types:
             return {}
         types_str = json.dumps(entity_types, ensure_ascii=False, separators=(",", ":"))
@@ -99,6 +99,9 @@ class HaSClient:
             cfg = et.get(t)
             if cfg and cfg.get("description"):
                 type_guidance.append({"type": t, "label": cfg.get("name", t), "description": cfg["description"]})
+        for g in (extra_guidance or []):
+            if g.get("type") in entity_types:
+                type_guidance.append(g)
         guidance_text = json.dumps(type_guidance, ensure_ascii=False, separators=(",", ":")) if guidance and type_guidance else ""
         guidance_block = f"\nType guidance:{guidance_text}" if guidance_text else ""
         prompt = PROMPT_TEMPLATE.format(types_str=types_str, guidance_block=guidance_block, text=text)
