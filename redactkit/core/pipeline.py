@@ -76,7 +76,7 @@ def write_report(out_dir: Path, results: list[FileTask], settings: dict) -> Path
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     report_path = out_dir / f"脱敏报告_{stamp}.csv"
     mode_names = {
-        "smart": "智能编号", "mask": "部分掩码", "structured": "结构化标签", "custom": "自定义模板",
+        "blackbox": "黑框覆盖", "smart": "标签编号", "mask": "部分掩码", "structured": "结构化标签", "custom": "自定义模板",
     }
     with open(report_path, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
@@ -125,6 +125,7 @@ def scan_tasks(
     settings_run = dict(settings)
     breaker: dict = {}
     settings_run["_ai_breaker_state"] = breaker
+    settings_run["_log_cb"] = log_cb
 
     pending = []
     for t in tasks:
@@ -324,6 +325,7 @@ def run_batch(
     settings_run = dict(settings)
     breaker: dict = {}
     settings_run["_ai_breaker_state"] = breaker
+    settings_run["_log_cb"] = log_cb
 
     prog = [0.0] * total
     lock = threading.Lock()

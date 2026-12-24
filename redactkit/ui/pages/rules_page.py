@@ -89,6 +89,7 @@ class RulesPage(QWidget):
         mode_card, m_lay = self._card("文本脱敏替换策略")
         self.bg_group = QButtonGroup(self)
         modes = [
+            ("blackbox", "黑框覆盖（推荐）", "PDF/图片涂纯黑框，文本用 ███ 黑块覆盖，最彻底干净"),
             ("smart", "智能编号", "如 [姓名一]、[电话二]，同一实体全文一致"),
             ("mask", "部分掩码", "如 张*、138****5678，保留部分首尾字符"),
             ("structured", "结构化标签", "如 <姓名[001]>、<身份证号[002]>"),
@@ -105,7 +106,7 @@ class RulesPage(QWidget):
             d.setStyleSheet("font-size: 11px; color: #7A849A;")
             m_lay.addWidget(d)
             m_lay.addSpacing(3)
-        self._radio_map["smart"].setChecked(True)
+        self._radio_map["blackbox"].setChecked(True)
         self.custom_tpl_edit = QLineEdit("【{label}】")
         self.custom_tpl_edit.setPlaceholderText("模板如 【{label}】")
         m_lay.addWidget(self.custom_tpl_edit)
@@ -619,8 +620,8 @@ class RulesPage(QWidget):
         self._loading = False
         self._refresh_count_label()
 
-        mode = s.get("replacement_mode", "smart")
-        rb = self._radio_map.get(mode, self._radio_map["smart"])
+        mode = s.get("replacement_mode", "blackbox")
+        rb = self._radio_map.get(mode, self._radio_map["blackbox"])
         rb.setChecked(True)
         self.custom_tpl_edit.setText(s.get("custom_template", "【{label}】"))
         self.custom_tpl_edit.setVisible(mode == "custom")

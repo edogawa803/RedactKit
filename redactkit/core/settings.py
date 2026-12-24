@@ -20,11 +20,11 @@ def default_output_dir() -> str:
 
 
 def default_config() -> dict:
-    preset = load_presets()[0]
+    preset = next((p for p in load_presets() if p["id"] == "legal"), load_presets()[0])
     return {
-        "preset_id": preset["id"],
+        "preset_id": "legal",
         "entity_types": list(preset["types"]),
-        "replacement_mode": "smart",
+        "replacement_mode": "blackbox",
         "custom_template": "【{label}】",
         "tag_template_overrides": {},
         "use_rules": True,
@@ -57,18 +57,21 @@ def default_config() -> dict:
         "workflow_mode": "review",
         "scan_concurrency": 2,
         # AI 接口设置（注意：ai_api_key 永不写入此文件）
-        "ai_provider": "kimi",
-        "ai_base_url": "https://api.moonshot.cn/v1",
-        "ai_model": "moonshot-v1-8k",
-        "ai_vision_model": "",
-        "ai_timeout": 60,
-        "ai_max_retries": 3,
+        "ai_provider": "deepseek",
+        "ai_base_url": "https://api.deepseek.com",
+        "ai_model": "deepseek-flash",
+        "ai_vision_model": "deepseek-flash",
+        "ai_timeout": 45,
+        "ai_max_retries": 2,
         "ai_use_proxy": False,
         "use_ai_text": False,
         "use_ai_vision": False,
         "ai_vision_all_pdf": False,
         "ai_vision_labels": ["人脸", "手写签名", "身份证", "银行卡", "二维码"],
-        "ai_chunk_chars": 3000,
+        "ai_chunk_chars": 4000,
+        "ai_focus_semantic": True,
+        "ai_domain_legal": True,
+        "legal_default_migrated": True,
         "ai_privacy_consent": False,
         "ai_verified": False,
         "ai_verified_sig": "",
@@ -100,10 +103,11 @@ def _migrate_old_ai_settings(cfg: dict) -> None:
         if vm in ("", "deepseek-chat", "deepseek-reasoner"):
             cfg["ai_vision_model"] = "deepseek-flash"
     elif "moonshot" in url or "kimi" in url:
-        if m == "" or m.startswith("kimi-k2") or m in ("moonshot-v1-8k", "moonshot-v1-auto"):
-            cfg["ai_model"] = info.get("default_model", "kimi-k3")
-        if vm == "" or vm.startswith("kimi-k2"):
-            cfg["ai_vision_model"] = info.get("default_vision", "kimi-k3")
+        # 优先采用极速非推理模型，而非带重推理的旗舰模型
+        if m in ("", "kimi-k3", "kimi-k3.1-pro", "kimi-k2.5", "kimi-k2.6") or m.startswith("kimi-k2"):
+            cfg["ai_model"] = info.get("default_model", "moonshot-v1-8k")
+        if vm in ("", "kimi-k3", "kimi-k3.1-pro") or vm.startswith("kimi-k2"):
+            cfg["ai_vision_model"] = info.get("default_vision", "moonshot-v1-8k-vision-preview")
     elif "openai" in url:
         if m == "":
             cfg["ai_model"] = info.get("default_model", "gpt-4o-mini")
@@ -136,6 +140,16 @@ class SettingsStore:
             except Exception:
                 pass
         _migrate_old_ai_settings(cfg)
+        # 一次性将旧默认配置升级为“法律诉讼预设 + 黑框覆盖”（用户在界面改选保存后以用户选择为准）
+        if not cfg.get("legal_default_migrated"):
+            if cfg.get("preset_id") in ("general", None, ""):
+                legal_p = next((p for p in load_presets() if p["id"] == "legal"), None)
+                if legal_p:
+                    cfg["preset_id"] = "legal"
+                    cfg["entity_types"] = list(legal_p["types"])
+            if cfg.get("replacement_mode") == "smart":
+                cfg["replacement_mode"] = "blackbox"
+            cfg["legal_default_migrated"] = True
         if cfg.get("ai_verified_sig") != ai_config_signature(cfg):
             cfg["ai_verified"] = False
         return cfg

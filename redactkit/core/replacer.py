@@ -7,7 +7,8 @@ from .schemas import tag_template, type_label
 CHINESE_NUMS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
 
 MODES = {
-    "smart": "智能编号 [姓名一]",
+    "blackbox": "黑框覆盖（黑色遮挡条 / ███ 黑块）",
+    "smart": "标签编号 [姓名一]",
     "mask": "部分掩码 张* / 138****5678",
     "structured": "结构化标签 <姓名[001]>",
     "custom": "自定义模板",
@@ -47,7 +48,10 @@ class RedactionContext:
         if key in self.entity_map:
             return self.entity_map[key]
 
-        if self.mode == "mask":
+        if self.mode == "blackbox":
+            # 文本中的“黑色涂抹条”：用全宽实心黑方块模拟黑框覆盖
+            replacement = "█" * min(max(len(text), 2), 28)
+        elif self.mode == "mask":
             replacement = self._mask(type_id, text)
         elif self.mode == "structured":
             idx = self._next_index(type_id)

@@ -10,8 +10,10 @@ SURNAMES = (
 )
 
 # 角色标签后紧跟的中文姓名：2~4 字，排除常见职务/身份词
+COMPOUND_SURNAMES = "欧阳|司马|上官|诸葛|皇甫|令狐|慕容|司徒|司空|长孙|宇文|东方|独孤|南宫"
+
 ROLE_LABELS = (
-    "当事人姓名|当事人|原告|被告|第三人|申请人|被申请人|委托人|受托人|诉讼代理人|委托代理人|代理人|法定代表人|法人代表|"
+    "当事人姓名|当事人|委托诉讼代理人|原告|被告|第三人|申请人|被申请人|委托人|受托人|诉讼代理人|委托代理人|代理人|法定代表人|法人代表|"
     "负责人|联系人|经办人|监护人|患者|患儿|姓名|卖方|买方|甲方|乙方|丙方|丁方|借款人|贷款人|出借人|保证人|担保人|"
     "抵押人|抵押人配偶|配偶|父亲|母亲|之子|之女|报案人|被害人|证人|鉴定人|记录人|审判员|审判长|书记员|律师|医师|医生|护士|"
     "收款人|付款人|制单人|审核人|审批人|签发人|申请人姓名|户主|投保人|被保险人|受益人|员工姓名|职员"
@@ -53,7 +55,6 @@ BUILTIN_REGEX: dict[str, tuple[str, int, str]] = {
     "VIN": (r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", 1, "rule"),
     "LEGAL_CASE_ID": (r"[（(]\s*(?:19|20)\d{2}\s*[）)][\u4e00-\u9fa5A-Za-z0-9]{1,16}?号(?![\u4e00-\u9fa5])", 0, "rule"),
     "CASE_NUMBER": (r"[（(]\s*(?:19|20)\d{2}\s*[）)][\u4e00-\u9fa5A-Za-z0-9]{1,16}?号", 1, "rule"),
-    "BIRTH_DATE": (r"(?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]", 2, "rule"),
 }
 
 # 机构名称后缀（公司与机构、机关、医院、学校、银行网点）
@@ -75,6 +76,7 @@ ORG_CTX_REGEX = re.compile(
 )
 
 CONTEXT_RULES: list[tuple[str, str, bool]] = [
+    ("BIRTH_DATE", r"(?:出生日期|出生年月|出生于|生于)\s*[:：为是]?\s*((?:19|20)\d{2}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2})", True),
     # (type_id, regex_with_one_capture_group, strip_boundary_punct)
     ("AUTH_SECRET", r"(?:登录密码|支付密码|密码|口令|password|passwd|pwd)\s*[:：=为是]\s*([^\s，。；,;]{3,40})", True),
     ("USERNAME_PASSWORD", r"(?:登录账号|用户名|user\s*name|account)\s*[:：=]\s*([A-Za-z0-9_@.-]{3,40})", True),
@@ -185,7 +187,7 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
     # 中文姓名：角色上下文 + 姓氏库
     if "PERSON" in enabled_types:
         role_pat = re.compile(
-            rf"(?:{ROLE_LABELS})\s*[:：]?\s*([{SURNAMES}][\u4e00-\u9fa5]{{1,2}})(?![\u4e00-\u9fa5])"
+            rf"(?:{ROLE_LABELS})\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[\u4e00-\u9fa5]{{1,2}}|[{SURNAMES}][\u4e00-\u9fa5]{{1,2}})(?![\u4e00-\u9fa5])"
         )
         for m in role_pat.finditer(text):
             name = m.group(1)

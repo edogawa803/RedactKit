@@ -38,6 +38,7 @@ def make_font(size: int):
 class CoreTest(unittest.TestCase):
     def test_rules_and_replacer(self):
         cfg = default_config()
+        cfg["replacement_mode"] = "smart"
         cfg["custom_words"] = ["星河计划"]
         cfg["entity_types"].append("AUTH_SECRET")
         det = Detector(cfg)
@@ -164,11 +165,13 @@ class CoreTest(unittest.TestCase):
             self.assertNotEqual(w_out.active["A1"].value, "张伟")
 
             p_out = fitz.open(str(base_out / "起诉状_脱敏.pdf"))
-            pdf_text = "".join(pg.get_text() for pg in p_out)
-            self.assertNotIn("13812345678", pdf_text, pdf_text)
-            self.assertNotIn("110101199003077512", pdf_text, pdf_text)
-            self.assertNotIn("张伟", pdf_text, pdf_text)
-            p_out.close()
+            try:
+                pdf_text = "".join(pg.get_text() for pg in p_out)
+                self.assertNotIn("13812345678", pdf_text, pdf_text)
+                self.assertNotIn("110101199003077512", pdf_text, pdf_text)
+                self.assertNotIn("张伟", pdf_text, pdf_text)
+            finally:
+                p_out.close()
 
             # 扫描 PDF 无文字层残留，图片已生成且印章区域变黑
             s_out = fitz.open(str(base_out / "扫描件_脱敏.pdf"))

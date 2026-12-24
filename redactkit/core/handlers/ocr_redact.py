@@ -328,10 +328,16 @@ def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bo
 
 
 def draw_boxes_on_image(img_bgr: np.ndarray, analysis_boxes: list[dict], settings: dict) -> np.ndarray:
-    method = settings.get("image_method", "fill")
-    color = settings.get("image_color", "#000000")
+    if settings.get("replacement_mode") == "blackbox":
+        method, color = "fill", "#000000"
+    else:
+        method = settings.get("image_method", "fill")
+        color = settings.get("image_color", "#000000")
     rects = [tuple(b["box"]) for b in analysis_boxes]
     out = apply_region_redaction(img_bgr, rects, method=method, color=color)
+    if settings.get("replacement_mode") == "blackbox":
+        # 黑框模式确保纯黑无残影覆盖
+        return out
     return out
 
 

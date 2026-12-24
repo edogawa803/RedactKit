@@ -130,7 +130,7 @@ class RedactPage(QWidget):
         mode_lbl = QLabel("替换方式")
         mode_lbl.setObjectName("mutedLabel")
         self.mode_combo = QComboBox()
-        for key, label in [("smart", "智能编号"), ("mask", "部分掩码"), ("structured", "结构化标签"), ("custom", "自定义模板")]:
+        for key, label in [("blackbox", "黑框覆盖（默认）"), ("smart", "标签编号 [姓名一]"), ("mask", "部分掩码 张*"), ("structured", "结构化标签"), ("custom", "自定义模板")]:
             self.mode_combo.addItem(label, key)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_combo)
 
@@ -326,7 +326,7 @@ class RedactPage(QWidget):
         self.preset_combo.setCurrentIndex(max(0, pidx))
         self.preset_combo.blockSignals(False)
 
-        midx = self.mode_combo.findData(s.get("replacement_mode", "smart"))
+        midx = self.mode_combo.findData(s.get("replacement_mode", "blackbox"))
         self.mode_combo.blockSignals(True)
         self.mode_combo.setCurrentIndex(max(0, midx))
         self.mode_combo.blockSignals(False)
@@ -376,7 +376,7 @@ class RedactPage(QWidget):
         self.preset_combo.blockSignals(True)
         self.preset_combo.setCurrentIndex(max(0, pidx))
         self.preset_combo.blockSignals(False)
-        midx = self.mode_combo.findData(s.get("replacement_mode", "smart"))
+        midx = self.mode_combo.findData(s.get("replacement_mode", "blackbox"))
         self.mode_combo.blockSignals(True)
         self.mode_combo.setCurrentIndex(max(0, midx))
         self.mode_combo.blockSignals(False)

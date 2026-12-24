@@ -106,6 +106,88 @@ def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, f
     return inter.get_area() / max(1e-6, min(ra.get_area(), rb.get_area()))
 
 
+def _ai_matches_in_text(text: str, templates: list[MatchItem]) -> list[MatchItem]:
+    out = []
+    for t in templates:
+        if not t.text:
+            continue
+        for m in re.finditer(re.escape(t.text), text):
+            out.append(MatchItem(m.start(), m.end(), t.type_id, t.text, 'ai', group_key=t.group_key))
+    return out
+
+
+def _pdf_local_line_rects(page, detector, builder: 'EntityBuilder'):
+    line_rects = []
+    matched_values: dict[str, str] = {}
+    d = page.get_text('dict')
+    for block in d.get('blocks', []):
+        if block.get('type') != 0:
+            continue
+        for line in block.get('lines', []):
+            spans = [s for s in line.get('spans', []) if s.get('text')]
+            if not spans:
+                continue
+            line_text = ''.join(s['text'] for s in spans)
+            char_map = [(si, ci) for si, s in enumerate(spans) for ci in range(len(s['text']))]
+            ms = select_non_overlapping(detector.detect(line_text, use_ai=False, use_has=False))
+            for m in ms:
+                key = builder.add_match(m)
+                matched_values.setdefault(m.text, key)
+                affected = {}
+                for si, ci in char_map[m.start:m.end]:
+                    affected.setdefault(si, []).append(ci)
+                span_rects = []
+                for si, cidxs in affected.items():
+                    sp = spans[si]
+                    span_rects.append(_span_sub_rect_pdf(sp['bbox'], sp['text'], min(cidxs), max(cidxs) + 1))
+                if span_rects:
+                    r = (min(x[0] for x in span_rects), min(x[1] for x in span_rects), max(x[2] for x in span_rects), max(x[3] for x in span_rects))
+                    if not any(_rect_overlap(r, old[0]) > 0.5 for old in line_rects):
+                        line_rects.append((r, key))
+
+    # 用 PyMuPDF 全文精确检索补充同一实体在全文的所有出现位置及跨行/跨 span 完整四边形，防止漏框或只框一部分
+    for val, key in matched_values.items():
+        if len(val) < 2:
+            continue
+        try:
+            for r in page.search_for(val):
+                if r.width > 2 and r.height > 2:
+                    rt = (r.x0 - 0.8, r.y0 - 0.8, r.x1 + 0.8, r.y1 + 0.8)
+                    if not any(_rect_overlap(rt, old[0]) > 0.5 for old in line_rects):
+                        line_rects.append((rt, key))
+        except Exception:
+            continue
+    return line_rects
+
+
+def _pdf_apply_ai_to_lines(page, line_rects, templates: list[MatchItem], builder: 'EntityBuilder'):
+    added_counts = {}
+    for t in templates:
+        found = []
+        try:
+            for r in page.search_for(t.text):
+                if r.width > 2 and r.height > 2:
+                    rt = (r.x0 - 0.8, r.y0 - 0.8, r.x1 + 0.8, r.y1 + 0.8)
+                    if not any(_rect_overlap(rt, old[0]) > 0.5 for old in line_rects) and not any(_rect_overlap(rt, f) > 0.5 for f in found):
+                        found.append(rt)
+        except Exception:
+            continue
+        if found:
+            key = builder.key_for(t)
+            if key not in builder.map:
+                builder.map[key] = {
+                    'key': key, 'type_id': t.type_id, 'text': t.text, 'group_key': t.group_key,
+                    'count': 0, 'is_visual': False,
+                    'rep': builder.context.get_replacement(t.type_id, t.text, t.group_key), 'enabled': True,
+                }
+            for r in found:
+                line_rects.append((r, key))
+            added_counts[key] = added_counts.get(key, 0) + len(found)
+    for key, c in added_counts.items():
+        if key in builder.map:
+            builder.map[key]['count'] += c
+
+
 def _match_rect_on_lines(m: MatchItem, lines_data: list, page) -> list[tuple[float, float, float, float]]:
     found: list[tuple[float, float, float, float]] = []
     for line_text, spans, char_map in lines_data:
@@ -132,52 +214,20 @@ def _match_rect_on_lines(m: MatchItem, lines_data: list, page) -> list[tuple[flo
     return found
 
 
-def _collect_text_pdf_rects(page, detector, settings: dict, builder: EntityBuilder):
-    line_rects: list[tuple[tuple[float, float, float, float], str]] = []
-    lines_data: list[tuple[str, list, list]] = []
-
-    d = page.get_text("dict")
-    for block in d.get("blocks", []):
-        if block.get("type") != 0:
-            continue
-        for line in block.get("lines", []):
-            spans = [s for s in line.get("spans", []) if s.get("text")]
-            if not spans:
-                continue
-            line_text = "".join(s["text"] for s in spans)
-            char_map = [(si, ci) for si, s in enumerate(spans) for ci in range(len(s["text"]))]
-            lines_data.append((line_text, spans, char_map))
-
-            ms = select_non_overlapping(detector.detect(line_text, use_ai=False))
-            for m in ms:
-                key = builder.add_match(m)
-                for r in _match_rect_on_lines(m, lines_data, page):
-                    if not any(_rect_overlap(r, old[0]) > 0.5 for old in line_rects):
-                        line_rects.append((r, key))
-
-    if settings.get("use_ai_text"):
-        page_text = page.get_text("text")
+def _collect_text_pdf_rects(page, detector, settings: dict, builder: EntityBuilder, ai_templates: list[MatchItem] | None = None):
+    line_rects = _pdf_local_line_rects(page, detector, builder)
+    if ai_templates is None and settings.get('use_ai_text'):
         try:
-            ai_ms = detector.detect_ai_only(page_text)
+            ai_templates = detector.batch_ner_templates([page.get_text('text')], log_cb=settings.get('_log_cb'))
         except Exception as exc:
-            detector.errors.append(f"AI NER 请求失败：{exc}")
-            ai_ms = []
-        uniq_ai = list({(m.type_id, m.text, m.group_key): m for m in ai_ms}.values())
-        for am in uniq_ai:
-            rects_for_ai = _match_rect_on_lines(am, lines_data, page)
-            if rects_for_ai:
-                key = builder.add_match(am)
-                # 同一 AI 实体多次出现时按唯一出现位置补充计数
-                extra = max(0, len(rects_for_ai) - 1)
-                builder.map[key]["count"] += extra
-                for r in rects_for_ai:
-                    if not any(_rect_overlap(r, old[0]) > 0.5 for old in line_rects):
-                        line_rects.append((r, key))
-
+            detector.record_error_once('ai_pdf_err', f'AI 识别异常（已回退本地规则）：{str(exc)[:120]}')
+            ai_templates = []
+    if ai_templates:
+        _pdf_apply_ai_to_lines(page, line_rects, ai_templates, builder)
     out = []
     for rect, key in line_rects:
-        if not any(_rect_overlap(rect, o["box"]) > 0.6 for o in out):
-            out.append({"box": [round(v, 2) for v in rect], "key": key, "is_visual": False})
+        if not any(_rect_overlap(rect, o['box']) > 0.6 for o in out):
+            out.append({'box': [round(v, 2) for v in rect], 'key': key, 'is_visual': False})
     return out
 
 
@@ -203,109 +253,169 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None) -> dict:
     elif ext == ".docx":
         doc = Document(str(input_path))
         paras = iter_all_paragraphs(doc)
+        full_texts = ["".join(r.text for r in _all_runs(p)) for p in paras]
+        local_ms_list = [select_non_overlapping(detector.detect(full, use_ai=False, use_has=False)) if full else [] for full in full_texts]
+        ai_tpl = detector.batch_ner_templates(full_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []
         units = []
-        for idx, p in enumerate(paras):
-            runs = _all_runs(p)
-            full = "".join(r.text for r in runs)
+        for idx, full in enumerate(full_texts):
             if not full:
                 continue
-            ms = select_non_overlapping(detector.detect(full))
+            ms = select_non_overlapping(local_ms_list[idx] + _ai_matches_in_text(full, ai_tpl)) if ai_tpl else local_ms_list[idx]
             if ms:
                 mrecs = []
                 for m in ms:
-                    key = builder.key_for(m)
-                    builder.add_match(m)
+                    key = builder.add_match(m)
                     mrecs.append({"start": m.start, "end": m.end, "key": key})
                 units.append({"p_idx": idx, "matches": mrecs})
         plan.update({"kind": "docx", "units": units})
 
     elif ext == ".xlsx":
         wb = load_workbook(str(input_path))
-        units = []
+        raw_units = []
+        all_texts = []
         for ws_idx, ws in enumerate(wb.worksheets):
             for row in ws.iter_rows():
                 for cell in row:
                     val = cell.value
                     if isinstance(val, str) and val and not val.startswith("="):
-                        ms = select_non_overlapping(detector.detect(val))
-                        if ms:
-                            mrecs = []
-                            for m in ms:
-                                key = builder.key_for(m)
-                                builder.add_match(m)
-                                mrecs.append({"start": m.start, "end": m.end, "key": key})
-                            units.append({"sheet": ws_idx, "coord": cell.coordinate, "comment": False, "matches": mrecs})
+                        lms = select_non_overlapping(detector.detect(val, use_ai=False, use_has=False))
+                        raw_units.append((ws_idx, cell.coordinate, False, val, lms))
+                        all_texts.append(val)
                     if cell.comment and cell.comment.text:
-                        cms = select_non_overlapping(detector.detect(cell.comment.text))
-                        if cms:
-                            mrecs = []
-                            for m in cms:
-                                key = builder.key_for(m)
-                                builder.add_match(m)
-                                mrecs.append({"start": m.start, "end": m.end, "key": key})
-                            units.append({"sheet": ws_idx, "coord": cell.coordinate, "comment": True, "matches": mrecs})
+                        ctext = cell.comment.text
+                        lms = select_non_overlapping(detector.detect(ctext, use_ai=False, use_has=False))
+                        raw_units.append((ws_idx, cell.coordinate, True, ctext, lms))
+                        all_texts.append(ctext)
+        ai_tpl = detector.batch_ner_templates(all_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []
+        units = []
+        for ws_idx, coord, is_c, val, lms in raw_units:
+            ms = select_non_overlapping(lms + _ai_matches_in_text(val, ai_tpl)) if ai_tpl else lms
+            if ms:
+                mrecs = []
+                for m in ms:
+                    key = builder.add_match(m)
+                    mrecs.append({"start": m.start, "end": m.end, "key": key})
+                units.append({"sheet": ws_idx, "coord": coord, "comment": is_c, "matches": mrecs})
         plan.update({"kind": "xlsx", "units": units})
 
     elif ext == ".pdf":
+        from concurrent.futures import ThreadPoolExecutor
+        from .handlers.ocr_redact import _iou_overlap, sub_rect_for_span
+
         src = fitz.open(str(input_path))
-        pages = []
+        page_entries = {}
+        text_line_rects = {}
+        ai_texts_by_page = {}
+        ocr_rendered_jobs = []
         try:
             for i in range(len(src)):
                 if page_progress_cb:
-                    page_progress_cb(i, len(src), f"{input_path.name} 第 {i + 1}/{len(src)} 页")
+                    page_progress_cb(i, len(src), f"{input_path.name} 准备第 {i + 1}/{len(src)} 页")
                 page = src[i]
                 plain_text = page.get_text("text").strip()
                 is_scanned = len(plain_text) < 15 and (settings.get("ocr_enabled", True) or settings.get("redact_seals", True))
                 if is_scanned:
                     pix = page.get_pixmap(dpi=PDF_SCAN_DPI, alpha=False)
-                    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                    if pix.n == 4:
-                        img = img[:, :, :3]
-                    bgr = img[:, :, ::-1].copy()
-                    analysis = analyze_image(bgr, detector, settings, use_ai_text=True)
-                    # 合并实体（rep 由 builder.context 统一分配，保持跨页一致）
-                    for e in analysis["entities"]:
-                        if e.get("is_visual"):
-                            builder.add_visual(e["key"], e["type_id"], e["text"], e["count"])
-                        else:
-                            key = e["key"]
-                            if key not in builder.map:
-                                builder.map[key] = {
-                                    "key": key, "type_id": e["type_id"], "text": e["text"], "group_key": e.get("group_key"),
-                                    "count": 0, "is_visual": False,
-                                    "rep": builder.context.get_replacement(e["type_id"], e["text"], e.get("group_key")), "enabled": True,
-                                }
-                            builder.map[key]["count"] += e["count"]
-                    pages.append({
-                        "page": i, "scanned": True, "w_px": pix.width, "h_px": pix.height,
-                        "boxes": analysis["boxes"], "ocr_items": analysis["ocr_items"],
-                    })
+                    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    bgr = (arr[:, :, :3][:, :, ::-1]).copy()
+                    ocr_rendered_jobs.append((i, bgr))
                 else:
-                    pre_count = sum(m["count"] for m in builder.map.values())
-                    rects = _collect_text_pdf_rects(page, detector, settings, builder)
-                    # AI 视觉全页可选：渲染当前 PDF 页并叠加视觉框
+                    line_rects = _pdf_local_line_rects(page, detector, builder)
+                    text_line_rects[i] = line_rects
+                    page_entries[i] = {"page": i, "scanned": False, "rects": line_rects}
+                    ai_texts_by_page[i] = page.get_text("text")
+
+            if ocr_rendered_jobs:
+                workers = max(1, min(3, int(settings.get("scan_concurrency", 2) or 2)))
+
+                def _local_ocr_job(item):
+                    idx, bgr_img = item
+                    res = analyze_image(bgr_img, detector, settings, use_ai_text=False)
+                    return idx, res, bgr_img.shape[1], bgr_img.shape[0]
+
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for idx, analysis, pw, ph in pool.map(_local_ocr_job, ocr_rendered_jobs):
+                        for e in analysis["entities"]:
+                            if e.get("is_visual"):
+                                builder.add_visual(e["key"], e["type_id"], e["text"], e["count"])
+                            else:
+                                key = e["key"]
+                                if key not in builder.map:
+                                    builder.map[key] = {
+                                        "key": key, "type_id": e["type_id"], "text": e["text"], "group_key": e.get("group_key"),
+                                        "count": 0, "is_visual": False,
+                                        "rep": builder.context.get_replacement(e["type_id"], e["text"], e.get("group_key")), "enabled": True,
+                                    }
+                                builder.map[key]["count"] += e["count"]
+                        page_entries[idx] = {
+                            "page": idx, "scanned": True, "w_px": pw, "h_px": ph,
+                            "boxes": analysis["boxes"], "ocr_items": analysis["ocr_items"],
+                        }
+                        ai_texts_by_page[idx] = "\n".join(dict.fromkeys(oi["text"] for oi in analysis["ocr_items"]))
+
+            ordered_texts = [ai_texts_by_page[i] for i in sorted(ai_texts_by_page.keys())]
+            ai_templates = detector.batch_ner_templates(ordered_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []
+
+            for i in sorted(page_entries.keys()):
+                entry = page_entries[i]
+                page = src[i]
+                if not entry.get("scanned"):
+                    if ai_templates:
+                        _pdf_apply_ai_to_lines(page, text_line_rects[i], ai_templates, builder)
+                    dedup_rects = []
+                    for rect, key in text_line_rects[i]:
+                        if not any(_rect_overlap(rect, o["box"]) > 0.6 for o in dedup_rects):
+                            dedup_rects.append({"box": [round(v, 2) for v in rect], "key": key, "is_visual": False})
                     if settings.get("use_ai_vision") and settings.get("ai_vision_all_pdf"):
                         pix = page.get_pixmap(dpi=150, alpha=False)
                         img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                        bgr = img[:, :, :3][:, :, ::-1].copy() if pix.n >= 3 else img
+                        bgr = img[:, :, :3][:, :, ::-1].copy()
                         try:
                             labels = settings.get("ai_vision_labels") or ["人脸", "手写签名"]
                             found = detector.get_ai_client().ground_visuals(bgr, labels, model=detector.ai_vision_model)
                             sx, sy = page.rect.width / pix.width, page.rect.height / pix.height
-                            vcount: Counter = Counter()
-                            vrects: list[dict] = []
+                            vcount = Counter()
                             for lbl, r in found:
                                 key = f"VISUAL:AI:{lbl}"
                                 vcount[key] += 1
-                                vrects.append({"box": [r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy], "key": key, "is_visual": True})
+                                dedup_rects.append({"box": [r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy], "key": key, "is_visual": True})
                             for k, c in vcount.items():
                                 builder.add_visual(k, f"VISUAL:{k.split(':', 2)[-1]}", f"AI视觉·{k.split(':', 2)[-1]}", c)
-                            rects.extend(vrects)
                         except Exception as exc:
                             detector.record_error_once("ai_vision_err", f"PDF 页 AI 视觉定位失败（已回退本地检测）：{str(exc)[:140]}")
-                    pages.append({"page": i, "scanned": False, "rects": rects})
-                if page_progress_cb:
-                    page_progress_cb(i + 1, len(src), f"{input_path.name} 第 {i + 1}/{len(src)} 页")
+                    entry["rects"] = dedup_rects
+                else:
+                    if ai_templates and ai_texts_by_page.get(i):
+                        pix = page.get_pixmap(dpi=PDF_SCAN_DPI, alpha=False)
+                        arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                        bgr = (arr[:, :, :3][:, :, ::-1]).copy()
+                        ocr_items = entry.get("ocr_items", [])
+                        cur_boxes = list(entry["boxes"])
+                        new_hits = Counter()
+                        for t in ai_templates:
+                            val = t.text
+                            for oi in ocr_items:
+                                ot = oi["text"]
+                                pos = ot.find(val)
+                                while pos != -1:
+                                    r = sub_rect_for_span(oi["box"], ot, pos, pos + len(val), img_bgr=bgr)
+                                    if not any(_iou_overlap(r, tuple(ob["box"])) > 0.5 for ob in cur_boxes):
+                                        cur_boxes.append({"box": [int(x) for x in r], "key": builder.key_for(t), "is_visual": False})
+                                        new_hits[builder.key_for(t)] += 1
+                                    pos = ot.find(val, pos + len(val))
+                        for k, c in new_hits.items():
+                            if k not in builder.map:
+                                t_match = next((tt for tt in ai_templates if builder.key_for(tt) == k), None)
+                                if t_match:
+                                    builder.map[k] = {
+                                        "key": k, "type_id": t_match.type_id, "text": t_match.text, "group_key": t_match.group_key,
+                                        "count": 0, "is_visual": False,
+                                        "rep": builder.context.get_replacement(t_match.type_id, t_match.text, t_match.group_key), "enabled": True,
+                                    }
+                            if k in builder.map:
+                                builder.map[k]["count"] += c
+                        entry["boxes"] = cur_boxes
+            pages = [page_entries[i] for i in sorted(page_entries.keys())]
         finally:
             src.close()
         plan.update({"kind": "pdf", "pages": pages})
@@ -431,12 +541,16 @@ def apply_file_plan(input_path: Path, output_path: Path, plan: dict, settings: d
                 else:
                     page = src[i]
                     active = [r for r in entry.get("rects", []) if emap.get(r["key"], {}).get("enabled", True)]
+                    is_blackbox = settings.get("replacement_mode") == "blackbox"
                     for r in active:
-                        page.add_redact_annot(fitz.Rect(r["box"]), fill=(1, 1, 1))
+                        page.add_redact_annot(fitz.Rect(r["box"]), fill=(0, 0, 0) if is_blackbox else (1, 1, 1))
                     if active:
                         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
                         for r in active:
                             rect = fitz.Rect(r["box"])
+                            if is_blackbox:
+                                page.draw_rect(rect, color=None, fill=(0, 0, 0), overlay=True)
+                                continue
                             rep = "" if r.get("is_visual") else str(emap[r["key"]]["rep"])
                             _draw_pdf_label_or_bar(page, rect, rep, label_mode)
                     out.insert_pdf(src, from_page=i, to_page=i)

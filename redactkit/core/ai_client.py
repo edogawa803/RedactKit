@@ -15,11 +15,11 @@ AI_PROVIDERS = {
     "kimi": {
         "name": "Kimi（Moonshot 月之暗面）",
         "base_url": "https://api.moonshot.cn/v1",
-        "default_model": "kimi-k3",
-        "default_vision": "kimi-k3",
-        "text_models": ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"],
-        "vision_models": ["kimi-k3", "kimi-k3.1-pro"],
-        "hint": "已自动配好文本模型 kimi-k3 与视觉模型 kimi-k3。只需在第 2 步粘贴 API Key，再点第 3 步「一键接入 AI」即可。",
+        "default_model": "moonshot-v1-8k",
+        "default_vision": "moonshot-v1-8k-vision-preview",
+        "text_models": ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k3", "kimi-k3.1-pro-highspeed"],
+        "vision_models": ["moonshot-v1-8k-vision-preview", "moonshot-v1-32k-vision-preview", "kimi-k3"],
+        "hint": "极速优先：默认选非推理快模型 moonshot-v1-8k（秒级返回，适合批量脱敏；8K 窗口对应自动小分块）。追求更高语义理解可手选 kimi-k3（推理型，会慢数倍）。粘贴 Key 后点「一键接入 AI」。",
         "key_page": "https://platform.moonshot.cn/console/api-keys",
     },
     "deepseek": {
@@ -29,7 +29,7 @@ AI_PROVIDERS = {
         "default_vision": "deepseek-flash",
         "text_models": ["deepseek-flash", "deepseek-v4-pro"],
         "vision_models": ["deepseek-flash"],
-        "hint": "已默认填好文本模型 deepseek-flash 与视觉模型 deepseek-flash（官方支持图像理解）。文本识别自动关闭思考模式加速；deepseek-v4-pro 不支持图片，请勿用作视觉模型。",
+        "hint": "极速优先：默认选 deepseek-flash（Flash 快速模型，自动关闭思考模式秒级返回，且支持图像理解）；deepseek-v4-pro 为推理大模型较慢且不支持图片，不作默认。",
         "key_page": "https://platform.deepseek.com/api_keys",
     },
     "openai": {
@@ -39,7 +39,7 @@ AI_PROVIDERS = {
         "default_vision": "gpt-4o-mini",
         "text_models": ["gpt-4o-mini", "gpt-4o", "gpt-5-mini"],
         "vision_models": ["gpt-4o-mini", "gpt-4o"],
-        "hint": "已默认填好文本与视觉模型 gpt-4o-mini（支持文本与图像）。国内网络访问需确保网络可达或在下方勾选走系统代理。",
+        "hint": "极速优先：默认选非推理轻量模型 gpt-4o-mini（秒级响应，支持文本与图像）。国内网络访问需确保网络可达或在高级设置勾选走系统代理。",
         "key_page": "https://platform.openai.com/api-keys",
     },
     "custom": {
@@ -215,15 +215,26 @@ NER_SYSTEM_PROMPT = (
 )
 
 
-def build_ner_prompt(text: str, type_defs: list[dict]) -> str:
+LEGAL_DOMAIN_BLOCK = """【法律文书脱敏边界（必须遵守）】
+- 聚焦真实隐私实体：诉讼当事人/代理人/法定代表人等真实自然人姓名、公司/律所/单位等完整名称、具体住址/住所地/经常居住地，以及下方列出的其他标签。
+- 严格禁止误伤（不要输出为敏感实体）：
+  1) 法律法规名称（如《民法典》《公司法》《劳动合同法》《民事诉讼法》）与法条编号（如“第XX条”“第XX款”）；
+  2) 司法机关通用名称（如“人民法院”“XX市中级人民法院”“人民检察院”，除非类型清单明确要求识别此类机关名称）；
+  3) 职务/身份通称（如“原告”“被告”“审判长”“法定代表人”“甲方”这些词本身）、普通法律术语（如“连带责任”“诉讼时效”“管辖权”）。
+- 人名只取名字本身（2~4 个汉字），不要带“原告：”等前缀或“先生/女士”等称谓后缀；机构名取完整工商/单位名称。"""
+
+
+def build_ner_prompt(text: str, type_defs: list[dict], legal_domain: bool = True) -> str:
     lines = []
     for td in type_defs:
-        desc = (td.get("description") or "").strip().replace("\n", " ")[:120]
+        desc = (td.get("description") or "").strip().replace("\n", " ")[:100]
         lines.append(f"- 类型标识 {td['id']}（中文名：{td['name']}）{('：' + desc) if desc else ''}")
     type_list_str = "\n".join(lines)
+    domain_block = LEGAL_DOMAIN_BLOCK if legal_domain else ""
     return f"""请从下方 <text> 标签内的文本中识别指定类型的敏感信息。
+{domain_block}
 
-识别类型清单：
+识别类型清单（只识别这些类型，不要额外增加其他类别）：
 {type_list_str}
 
 输出要求（严格遵守）：
@@ -441,17 +452,17 @@ class AIClient:
         except Exception as exc:
             return False, f"视觉模型测试失败：{exc}"
 
-    def ner(self, text: str, type_defs: list[dict], model: str | None = None) -> list[dict]:
+    def ner(self, text: str, type_defs: list[dict], model: str | None = None, legal_domain: bool = True) -> list[dict]:
         if not text.strip() or not type_defs:
             return []
-        prompt = build_ner_prompt(text, type_defs)
+        prompt = build_ner_prompt(text, type_defs, legal_domain=legal_domain)
         content = self.chat(
             [
                 {"role": "system", "content": NER_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
             model=model,
-            max_tokens=4096,
+            max_tokens=2400,
         )
         obj = extract_json_object(content)
         raw_items = parse_ner_entities(obj)

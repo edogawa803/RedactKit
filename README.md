@@ -2,12 +2,20 @@
 
 > ## 直接下载绿色免安装版（含 `小海脱敏助手.exe`，无需 Python 环境）
 >
-> **[点击下载：XiaoHaiRedact_Portable_v1.2.1_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.2.1/XiaoHaiRedact_Portable_v1.2.1_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
+> **[点击下载：XiaoHaiRedact_Portable_v1.3.0_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.3.0/XiaoHaiRedact_Portable_v1.3.0_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
 >
 > - **请勿**点击仓库页右侧 `Code → Download ZIP`，也**不要**下载 Releases 页底部的 `Source code (zip)`——那些是**源代码包**，不含 exe。
 > - 解压后打开 `小海脱敏助手` 文件夹，第一层即可看到 **`小海脱敏助手.exe`**，双击运行（exe 需与同目录 `_internal` 放在一起）。
 > - 所有 Releases 见 [发布页](https://github.com/edogawa803/RedactKit/releases)。
 
+> **v1.3.0 法律工作优化与 AI 极速版**：
+> - **默认法律工作模式**：默认预设改为「法律诉讼」，聚焦当事人姓名（含复姓）、证件、电话、住址、银行账号/开户行、机构全称、统一社会信用代码、案号、合同编号、标的金额等核心隐私；去除泛合同日期黑框误伤（仅抓“出生日期”标签引导的生日）；AI 提示词内置法律边界，防止框掉法条名、法条编号、司法机关名称和法律职务词。
+> - **默认黑框覆盖**：PDF（文本页与扫描件）和图片默认用**纯黑实心框体**涂抹；Word/TXT 等文本用连续黑方块 `███` 覆盖。下拉框可随时切回标签编号 `[姓名一]`。
+> - **AI 极速化（实测提速一个数量级）**：
+>   1) 默认改用最**快非推理模型**而非推理旗舰：DeepSeek `deepseek-flash`（自动关思考）、Kimi `moonshot-v1-8k` / 视觉 `moonshot-v1-8k-vision-preview`、GPT `gpt-4o-mini`（追求精度仍可手选推理模型）；
+>   2) **AI 语义聚焦**：身份证、电话、银行卡、案号等正则已精确识别的类型不再发给 AI，AI 集中做人名/机构/地址/自定义标签等语义识别；
+>   3) **跨段跨页合并批量问 AI**：先本地 OCR（多线程并行）+ 规则扫描，把去重后的全文文本合并为约 4000 字一批发送 AI，AI 返回敏感词表后**本地逐处精确映射坐标**。实测 40 段合同从约 40 次 API 调用降到 **1 次**；扫描件也不再逐页发 API。
+>
 > **v1.2.1 小改进**：针对 Kimi 等接口返回 `HTTP 401 Invalid Authentication`（Key 鉴权失败）增加了中文分点诊断（自动识别 `sk-kimi-` 订阅 Key 与开放平台 Key 混用、国内/国际站端点不匹配等常见原因），新增「获取 Key 页面」直达官方 API Key 管理页按钮，并自动清理粘贴 Key 时混入的空白、引号与反引号；错误横幅不再堆砌原始 JSON。
 >
 > **v1.2.0 更新说明**：

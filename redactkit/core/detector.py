@@ -11,6 +11,13 @@ from .replacer import MatchItem, select_non_overlapping
 from .schemas import load_entity_types
 
 
+SEMANTIC_FOCUS_TYPES = {
+    "PERSON", "INSTITUTION_NAME", "ORG", "COMPANY_NAME", "WORK_UNIT", "GOVERNMENT_AGENCY",
+    "ADDRESS", "BANK_NAME", "MED_DEPARTMENT", "DEPARTMENT_NAME", "PROJECT_NAME",
+    "LEGAL_CLAIM", "CRIMINAL_RECORD", "MED_DIAGNOSIS", "HEALTH_INFO",
+}
+
+
 class Detector:
     def __init__(self, settings: dict):
         self.settings = settings
@@ -103,14 +110,86 @@ class Detector:
                     return f"CUSTOM_SEM:{cand}"
         return None
 
-    def detect_ai_only(self, text: str) -> list[MatchItem]:
+    def ai_type_defs(self) -> list[dict]:
+        """AI 聚焦语义类标签（人名/机构/地址/自定义标签）；身份证电话等交给高速本地正则，减少 AI 负担。"""
         defs = self.type_defs()
+        if not self.settings.get("ai_focus_semantic", True):
+            return defs
+        return [d for d in defs if d["id"].startswith("CUSTOM_SEM:") or d["id"] in SEMANTIC_FOCUS_TYPES]
+
+    def batch_ner_templates(self, texts: list[str], log_cb=None) -> list[MatchItem]:
+        """跨段落/跨页合并后批量调用 AI，返回去重的实体模板（坐标由本地逐处精确查找）。"""
+        defs = self.ai_type_defs()
+        if not defs or not self.ai_base_url.strip() or not self.settings.get("use_ai_text"):
+            return []
+        from concurrent.futures import ThreadPoolExecutor
+
+        uniq_texts = list(dict.fromkeys(t.strip() for t in texts if t and len(t.strip()) >= 2))
+        chunks: list[str] = []
+        cur: list[str] = []
+        cur_len = 0
+        for t in uniq_texts:
+            if len(t) > self.ai_chunk_chars:
+                if cur:
+                    chunks.append("\n".join(cur))
+                    cur, cur_len = [], 0
+                for _, seg in self._chunk_text(t, self.ai_chunk_chars, overlap=0):
+                    chunks.append(seg)
+            elif cur and cur_len + len(t) + 1 > self.ai_chunk_chars:
+                chunks.append("\n".join(cur))
+                cur, cur_len = [t], len(t)
+            else:
+                cur.append(t)
+                cur_len += len(t) + 1
+        if cur:
+            chunks.append("\n".join(cur))
+        if not chunks:
+            return []
+
+        breaker = self.settings.get("_ai_breaker_state")
+        if log_cb:
+            log_cb(f"AI 极速批量识别：{len(uniq_texts)} 段去重文本合并为 {len(chunks)} 个批次调用 {self.ai_model}（非逐段/逐页调用）", "INFO")
+
+        def _run_chunk(chunk_text: str) -> list[dict]:
+            if breaker and breaker.get("tripped"):
+                return []
+            try:
+                client = AIClient(
+                    base_url=self.ai_base_url, api_key=self.ai_api_key, model=self.ai_model,
+                    timeout=self.ai_timeout, max_retries=self.ai_max_retries, use_proxy=self.ai_use_proxy,
+                    shared_state=breaker,
+                )
+                return client.ner(chunk_text, defs, model=self.ai_model, legal_domain=self.settings.get("ai_domain_legal", True))
+            except Exception as exc:
+                self.record_error_once("ai_batch_err", f"AI 批次识别请求异常（已回退本地结果）：{str(exc)[:140]}")
+                return []
+
+        all_raw: list[dict] = []
+        with ThreadPoolExecutor(max_workers=min(2, len(chunks))) as pool:
+            for res in pool.map(_run_chunk, chunks):
+                all_raw.extend(res)
+
+        uniq_templates: dict[tuple[str, str], MatchItem] = {}
+        for it in all_raw:
+            tid = self.resolve_ai_type(it["type"])
+            val = (it.get("text") or "").strip()
+            if not tid or not val:
+                continue
+            key = (tid, val)
+            if key not in uniq_templates:
+                uniq_templates[key] = MatchItem(0, len(val), tid, val, "ai", group_key=it.get("coref"))
+        if breaker and breaker.get("tripped") and log_cb:
+            log_cb(f"AI 接口异常已熔断，剩余内容由本地规则完成（{str(breaker.get('reason'))[:100]}）", "WARN")
+        return list(uniq_templates.values())
+
+    def detect_ai_only(self, text: str) -> list[MatchItem]:
+        defs = self.ai_type_defs()
         if not defs or not self.ai_base_url.strip():
             return []
         client = self.get_ai_client()
         matches: list[MatchItem] = []
-        for seg_start, seg_text in self._chunk_text(text, self.ai_chunk_chars, overlap=120):
-            items = client.ner(seg_text, defs)
+        for seg_start, seg_text in self._chunk_text(text, self.ai_chunk_chars, overlap=60):
+            items = client.ner(seg_text, defs, legal_domain=self.settings.get("ai_domain_legal", True))
             for it in items:
                 type_id = self.resolve_ai_type(it["type"])
                 if not type_id:

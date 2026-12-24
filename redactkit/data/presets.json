@@ -1,5 +1,30 @@
 [
   {
+    "id": "legal",
+    "name": "法律诉讼（默认）",
+    "description": "当事人姓名、证件、联系方式、住址、银行账号/开户行、机构、案号、合同编号、标的金额等法律文书核心隐私",
+    "types": [
+      "PERSON",
+      "ID_CARD",
+      "PASSPORT",
+      "PHONE",
+      "EMAIL",
+      "ADDRESS",
+      "BANK_CARD",
+      "BANK_ACCOUNT",
+      "BANK_NAME",
+      "CREDIT_CODE",
+      "INSTITUTION_NAME",
+      "SOCIAL_SECURITY",
+      "BIRTH_DATE",
+      "LEGAL_CASE_ID",
+      "CONTRACT_NO",
+      "AMOUNT",
+      "LICENSE_PLATE"
+    ],
+    "visual_seal": true
+  },
+  {
     "id": "general",
     "name": "通用（默认）",
     "description": "人物、证件、电话、邮箱、地址、银行卡、机构等通用集",
@@ -18,30 +43,6 @@
       "LEGAL_CASE_ID"
     ],
     "visual_seal": false
-  },
-  {
-    "id": "legal",
-    "name": "法律诉讼",
-    "description": "当事人、代理人、法院、案号、合同与法律文书字段",
-    "types": [
-      "PERSON",
-      "ID_CARD",
-      "PASSPORT",
-      "PHONE",
-      "EMAIL",
-      "ADDRESS",
-      "BANK_CARD",
-      "INSTITUTION_NAME",
-      "DATE",
-      "LEGAL_CASE_ID",
-      "CASE_NUMBER",
-      "CREDIT_CODE",
-      "AMOUNT",
-      "CONTRACT_NO",
-      "DOCUMENT_NUMBER",
-      "LEGAL_CLAIM"
-    ],
-    "visual_seal": true
   },
   {
     "id": "finance",
