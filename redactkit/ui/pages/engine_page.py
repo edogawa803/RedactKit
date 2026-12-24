@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QScrollArea, QSpinBox, QVBoxLayout, QWidget,
@@ -11,13 +11,14 @@ from PySide6.QtWidgets import (
 from ...core.ai_client import AI_PROVIDERS, AIClient, load_api_key, save_api_key
 from ...core.has_client import HaSClient
 from ...core.schemas import is_local_or_private_url
-from ...core.settings import portable_root
-from ..theme import DANGER, SUCCESS, TEXT_SEC, WARN
+from ...core.settings import ai_config_signature, portable_root
+from ..theme import ACCENT, DANGER, SUCCESS, TEXT, TEXT_SEC, WARN
 
 
 class EnginePage(QWidget):
     has_test_result = Signal(bool, str)
     ai_async_result = Signal(str, bool, object)
+    ai_verified_changed = Signal(bool, str, str)
 
     def __init__(self, main_window):
         super().__init__(main_window)
@@ -25,6 +26,8 @@ class EnginePage(QWidget):
         self._loading_key = False
         self.has_test_result.connect(self._on_has_result)
         self.ai_async_result.connect(self._on_ai_async_result)
+        self._last_test_sig = ""
+        self._test_gen = 0
         self._build_ui()
 
     def _card(self, title: str) -> tuple[QFrame, QVBoxLayout]:
@@ -47,13 +50,13 @@ class EnginePage(QWidget):
         tcol = QVBoxLayout()
         t = QLabel("引擎与模型")
         t.setObjectName("pageTitle")
-        s = QLabel("默认本地离线规则与 OCR；可选填入 Kimi / DeepSeek / GPT 或内网兼容 API 做 AI 语义与视觉识别")
+        s = QLabel("默认本地离线规则与 OCR；开启 AI 后自动检测接口连通状态，文本与视觉模型均有默认值")
         s.setObjectName("pageSub")
         tcol.addWidget(t)
         tcol.addWidget(s)
         header.addLayout(tcol)
         header.addStretch(1)
-        b_save = QPushButton("保存引擎设置")
+        b_save = QPushButton("保存引擎设置并检测")
         b_save.setObjectName("primaryBtn")
         b_save.clicked.connect(self._save)
         header.addWidget(b_save)
@@ -67,6 +70,12 @@ class EnginePage(QWidget):
         # ---- AI API Card ----
         c_ai, l_ai = self._card("AI 模型接口（OpenAI 兼容：Kimi / DeepSeek / GPT / 内网模型）")
 
+        # 大号连接状态横幅
+        self.ai_link_banner = QLabel("○ 当前未启用 AI 接口，使用本地离线引擎")
+        self.ai_link_banner.setWordWrap(True)
+        self.ai_link_banner.setStyleSheet(self._banner_style("neutral"))
+        l_ai.addWidget(self.ai_link_banner)
+
         prow = QHBoxLayout()
         prow.addWidget(QLabel("服务商预设"))
         self.ai_provider = QComboBox()
@@ -74,6 +83,10 @@ class EnginePage(QWidget):
             self.ai_provider.addItem(info["name"], pid)
         self.ai_provider.currentIndexChanged.connect(self._on_provider_changed)
         prow.addWidget(self.ai_provider, 1)
+        self.btn_reset_models = QPushButton("恢复预设默认模型")
+        self.btn_reset_models.setObjectName("ghostBtn")
+        self.btn_reset_models.clicked.connect(self._restore_default_models)
+        prow.addWidget(self.btn_reset_models)
         l_ai.addLayout(prow)
 
         self.ai_hint_label = QLabel()
@@ -85,6 +98,7 @@ class EnginePage(QWidget):
         url_row.addWidget(QLabel("Base URL"))
         self.ai_base_url = QLineEdit()
         self.ai_base_url.textChanged.connect(self._update_privacy_label)
+        self.ai_base_url.textChanged.connect(lambda: self._mark_unverified("接口地址已修改，需重新验证"))
         url_row.addWidget(self.ai_base_url, 1)
         l_ai.addLayout(url_row)
 
@@ -93,6 +107,7 @@ class EnginePage(QWidget):
         self.ai_api_key = QLineEdit()
         self.ai_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.ai_api_key.setPlaceholderText("本机 Ollama / 内网免 Key 服务可留空；云端服务填写平台 Key")
+        self.ai_api_key.textChanged.connect(lambda: self._mark_unverified("API Key 已修改，需重新验证"))
         self.ai_show_key = QPushButton("显示")
         self.ai_show_key.setObjectName("ghostBtn")
         self.ai_show_key.setCheckable(True)
@@ -104,20 +119,23 @@ class EnginePage(QWidget):
         key_row.addWidget(self.ai_save_key)
         l_ai.addLayout(key_row)
 
-        key_note = QLabel("Key 保存在 Windows 凭据管理器（当前用户账户），不写入 config\\settings.json，也不会被上传到代码仓库。")
+        key_note = QLabel("Key 保存在 Windows 凭据管理器，不写入 config\\settings.json，也不会被上传到代码仓库。修改 URL / Key / 模型后状态会自动变为“待验证”，请重新测试或保存。")
         key_note.setObjectName("mutedLabel")
         key_note.setStyleSheet("font-size: 11px; color: #7A859D;")
+        key_note.setWordWrap(True)
         l_ai.addWidget(key_note)
 
         model_row = QHBoxLayout()
         model_row.addWidget(QLabel("文本模型"))
         self.ai_model = QComboBox()
         self.ai_model.setEditable(True)
+        self.ai_model.currentTextChanged.connect(lambda _: self._mark_unverified("文本模型已修改"))
         model_row.addWidget(self.ai_model, 1)
         model_row.addWidget(QLabel("视觉模型"))
         self.ai_vision_model = QComboBox()
         self.ai_vision_model.setEditable(True)
-        self.ai_vision_model.setPlaceholderText("可留空复用文本模型（需支持图像输入）")
+        self.ai_vision_model.setPlaceholderText("默认已按服务商配好支持图像输入的模型")
+        self.ai_vision_model.currentTextChanged.connect(lambda _: self._mark_unverified("视觉模型已修改"))
         model_row.addWidget(self.ai_vision_model, 1)
         l_ai.addLayout(model_row)
 
@@ -125,20 +143,26 @@ class EnginePage(QWidget):
         self.btn_fetch_models = QPushButton("拉取模型列表")
         self.btn_fetch_models.setObjectName("ghostBtn")
         self.btn_fetch_models.clicked.connect(self._fetch_models)
-        self.btn_test_ai = QPushButton("测试 AI 文本连接")
+        self.btn_test_ai = QPushButton("测试文本模型")
         self.btn_test_ai.setObjectName("ghostBtn")
-        self.btn_test_ai.clicked.connect(self._test_ai)
-        self.ai_status = QLabel("未连接测试")
+        self.btn_test_ai.clicked.connect(lambda: self._test_ai(target="text"))
+        self.btn_test_vision = QPushButton("测试视觉模型")
+        self.btn_test_vision.setObjectName("ghostBtn")
+        self.btn_test_vision.clicked.connect(lambda: self._test_ai(target="vision"))
+        self.ai_status = QLabel("未测试")
         self.ai_status.setObjectName("mutedLabel")
         self.ai_status.setWordWrap(True)
         btn_row.addWidget(self.btn_fetch_models)
         btn_row.addWidget(self.btn_test_ai)
+        btn_row.addWidget(self.btn_test_vision)
         btn_row.addWidget(self.ai_status, 1)
         l_ai.addLayout(btn_row)
 
         toggles1 = QHBoxLayout()
         self.chk_use_ai_text = QCheckBox("启用 AI 文本语义 NER")
         self.chk_use_ai_vision = QCheckBox("启用 AI 视觉定位")
+        self.chk_use_ai_text.toggled.connect(self._on_ai_toggle)
+        self.chk_use_ai_vision.toggled.connect(self._on_ai_toggle)
         toggles1.addWidget(self.chk_use_ai_text)
         toggles1.addWidget(self.chk_use_ai_vision)
         toggles1.addStretch(1)
@@ -155,7 +179,7 @@ class EnginePage(QWidget):
         vlabel_row = QHBoxLayout()
         vlabel_row.addWidget(QLabel("AI 视觉目标标签"))
         self.ai_vision_labels = QLineEdit("人脸,手写签名,身份证,银行卡,二维码")
-        self.ai_vision_labels.setPlaceholderText("用逗号分隔，可填任意自定义视觉类别，如：印章,手写签名,屏幕")
+        self.ai_vision_labels.setPlaceholderText("用逗号分隔，可填任意自定义视觉类别")
         vlabel_row.addWidget(self.ai_vision_labels, 1)
         l_ai.addLayout(vlabel_row)
 
@@ -174,6 +198,10 @@ class EnginePage(QWidget):
         adv_row.addWidget(self.ai_chunk_chars)
         adv_row.addStretch(1)
         l_ai.addLayout(adv_row)
+
+        self.chk_ai_consent = QCheckBox("我知晓并同意向所配置的 AI API 发送未脱敏原文文本/图片（勾选后批量运行时不再弹确认框）")
+        self.chk_ai_consent.setObjectName("mutedLabel")
+        l_ai.addWidget(self.chk_ai_consent)
 
         self.ai_privacy_label = QLabel()
         self.ai_privacy_label.setWordWrap(True)
@@ -215,8 +243,8 @@ class EnginePage(QWidget):
         self.chk_ocr = QCheckBox("启用 OCR 文字识别（已内置 PP-OCRv4 离线模型，无需联网）")
         self.chk_redact_seals = QCheckBox("红色印章检测与遮盖（OpenCV 颜色与轮廓检测，含骑缝章/边缘章）")
         self.chk_blue_seal = QCheckBox("同时检测蓝色印章")
-        self.chk_red_ink = QCheckBox("红墨抑制二次识别（涂白印章红墨后补检被公章压住的文字，找回漏检印刷体）")
-        self.chk_face = QCheckBox("本地 YuNet 人脸检测遮盖（离线模型，约 230KB，CPU 运行）")
+        self.chk_red_ink = QCheckBox("红墨抑制二次识别（仅对有红墨的页面自动补检被公章压住的文字）")
+        self.chk_face = QCheckBox("本地 YuNet 人脸检测遮盖（离线模型，CPU 运行）")
         self.chk_qr = QCheckBox("二维码区域定位遮盖（OpenCV 内置检测）")
 
         l2.addWidget(self.chk_ocr)
@@ -246,13 +274,12 @@ class EnginePage(QWidget):
         l2.addLayout(perf_row)
         lay.addWidget(c2)
 
-        # ---- Privacy & portable Card ----
         c3, l3 = self._card("隐私边界与绿色便携说明")
         info = QLabel(
             f"• 配置保存位置：{portable_root() / 'config' / 'settings.json'}（随软件目录携带，不写注册表）\n"
             "• 原始文件只读不改：所有结果写入“输出目录”，同名冲突自动避让。\n"
             "• 纯本地模式完全离线：本地规则、OCR、红蓝印章、YuNet 人脸、二维码均在本地运行。\n"
-            "• 开启 AI API 时，相关文字或页面图像会发送至你配置的 Base URL 服务端，请自行确认材料保密等级。"
+            "• AI 接口若中途连接失败或鉴权报错，本批次会自动熔断剩余的 AI 请求，改用本地离线引擎把文件正常跑完，并在日志中注明原因。"
         )
         info.setObjectName("mutedLabel")
         info.setWordWrap(True)
@@ -270,25 +297,111 @@ class EnginePage(QWidget):
         self._on_provider_changed(0)
         self._update_privacy_label()
 
+    # ---- banner styling ----
+    @staticmethod
+    def _banner_style(kind: str) -> str:
+        styles = {
+            "ok": ("rgba(59, 167, 118, 0.16)", "#3BA776", "#5EE3A5"),
+            "err": ("rgba(229, 83, 75, 0.14)", "#E5534B", "#FF8A83"),
+            "warn": ("rgba(210, 153, 34, 0.14)", "#D29922", "#F3C45E"),
+            "run": ("rgba(77, 107, 254, 0.15)", "#4D6BFE", "#8FA4FF"),
+            "neutral": ("#151B28", "#283248", "#98A2B8"),
+        }
+        bg, border, fg = styles.get(kind, styles["neutral"])
+        return f"background-color: {bg}; border: 1px solid {border}; color: {fg}; border-radius: 8px; padding: 10px 14px; font-weight: 600; font-size: 13px;"
+
+    def set_link_banner(self, kind: str, text: str):
+        self.ai_link_banner.setStyleSheet(self._banner_style(kind))
+        self.ai_link_banner.setText(text)
+
+    def current_signature(self) -> str:
+        return "|".join([
+            str(self.ai_provider.currentData() or "custom"),
+            self.ai_base_url.text().strip().rstrip("/"),
+            self.ai_model.currentText().strip(),
+            self.ai_vision_model.currentText().strip() or self.ai_model.currentText().strip(),
+        ])
+
+    def _mark_unverified(self, reason: str = ""):
+        if getattr(self, "_loading", False):
+            return
+        s = self.mw.settings
+        s["ai_verified"] = False
+        s["ai_verified_sig"] = ""
+        ai_on = self.chk_use_ai_text.isChecked() or self.chk_use_ai_vision.isChecked()
+        if not ai_on:
+            self.set_link_banner("neutral", "○ 当前未启用 AI 接口（开关未勾选），使用本地离线引擎")
+        else:
+            self.set_link_banner("warn", f"▲ AI 功能已勾选，但尚未验证连通（{reason or '请点击测试文本/测试视觉，或保存设置自动检测'}）")
+        if hasattr(self.mw, "refresh_ai_status"):
+            self.mw.refresh_ai_status()
+
+    def _on_ai_toggle(self, checked: bool):
+        if getattr(self, "_loading", False):
+            return
+        self.save_to_settings(self.mw.settings, skip_key_write=True)
+        self._mark_unverified("已切换 AI 开关，正在自动检测…")
+        if checked or self.chk_use_ai_text.isChecked() or self.chk_use_ai_vision.isChecked():
+            self.save_api_key_current()
+            QTimer.singleShot(250, self._auto_verify)
+        else:
+            self.set_link_banner("neutral", "○ 当前未启用 AI 接口（开关未勾选），使用本地离线引擎")
+
+    def schedule_initial_check(self):
+        """启动后自动验证已开启的 AI 配置，让打开软件就能看到“已接入/未连通”。"""
+        if self.chk_use_ai_text.isChecked() or self.chk_use_ai_vision.isChecked():
+            self.set_link_banner("run", "● 正在自动检测已配置的 AI 接口连通性…")
+            QTimer.singleShot(600, self._auto_verify)
+
+    def _auto_verify(self):
+        if self._loading_key:
+            return
+        self.save_api_key_current()
+        self._test_ai(target="auto")
+
+    def _restore_default_models(self):
+        pid = self.ai_provider.currentData() or "custom"
+        info = AI_PROVIDERS.get(pid, AI_PROVIDERS["custom"])
+        self.ai_base_url.setText(info["base_url"])
+        self.ai_model.setCurrentText(info.get("default_model", ""))
+        self.ai_vision_model.setCurrentText(info.get("default_vision", ""))
+        self.mw.log(f"已恢复 {info['name']} 推荐默认模型：文本 {info.get('default_model')}，视觉 {info.get('default_vision')}")
+
+    def save_api_key_current(self):
+        pid = self.ai_provider.currentData() or "custom"
+        save_api_key(pid, self.ai_api_key.text())
+
     # ---- provider & AI handlers ----
     def _on_provider_changed(self, idx: int):
         pid = self.ai_provider.itemData(idx)
         info = AI_PROVIDERS.get(pid, AI_PROVIDERS["custom"])
         if not getattr(self, "_loading", False):
+            self.ai_base_url.blockSignals(True)
             self.ai_base_url.setText(info["base_url"])
+            self.ai_base_url.blockSignals(False)
+
+            self.ai_model.blockSignals(True)
             self.ai_model.clear()
             self.ai_model.addItems(info["text_models"])
-            if info["text_models"]:
-                self.ai_model.setCurrentText(info["text_models"][0])
+            self.ai_model.setCurrentText(info.get("default_model", info["text_models"][0] if info["text_models"] else ""))
+            self.ai_model.blockSignals(False)
+
+            self.ai_vision_model.blockSignals(True)
             self.ai_vision_model.clear()
             self.ai_vision_model.addItems(info["vision_models"])
-            if info["vision_models"]:
-                self.ai_vision_model.setCurrentText(info["vision_models"][0])
+            self.ai_vision_model.setCurrentText(info.get("default_vision", ""))
+            self.ai_vision_model.blockSignals(False)
+
             self._loading_key = True
+            self.ai_api_key.blockSignals(True)
             self.ai_api_key.setText(load_api_key(pid))
+            self.ai_api_key.blockSignals(False)
             self._loading_key = False
+
         self.ai_hint_label.setText(info["hint"])
         self._update_privacy_label()
+        if not getattr(self, "_loading", False):
+            self._mark_unverified("已切换服务商预设，默认模型已自动填好，请测试或保存后自动验证")
 
     def _update_privacy_label(self):
         url = self.ai_base_url.text().strip()
@@ -300,14 +413,13 @@ class EnginePage(QWidget):
             self.ai_privacy_label.setStyleSheet(f"color: {WARN}; font-size: 12px; font-weight: 600;")
 
     def _save_key_only(self):
-        pid = self.ai_provider.currentData() or "custom"
-        save_api_key(pid, self.ai_api_key.text())
+        self.save_api_key_current()
         self.mw.log("API Key 已安全写入 Windows 凭据管理器（未写入配置文件）")
 
     def _fetch_models(self):
         base = self.ai_base_url.text().strip()
         key = self.ai_api_key.text().strip()
-        proxy = self.ai_use_proxy.isChecked()
+        proxy = self.chk_ai_use_proxy.isChecked()
         timeout = self.ai_timeout.value()
         self.btn_fetch_models.setDisabled(True)
         self.ai_status.setText("正在拉取模型列表…")
@@ -319,21 +431,58 @@ class EnginePage(QWidget):
 
         threading.Thread(target=_run, daemon=True).start()
 
-    def _test_ai(self):
-        self._save_key_only()
+    def _test_ai(self, target: str = "text"):
+        self.save_api_key_current()
         base = self.ai_base_url.text().strip()
         key = self.ai_api_key.text().strip()
-        model = self.ai_model.currentText().strip()
-        proxy = self.ai_use_proxy.isChecked()
-        timeout = self.ai_timeout.value()
-        retries = 1
+        t_model = self.ai_model.currentText().strip()
+        v_model = (self.ai_vision_model.currentText().strip() or t_model)
+        proxy = self.chk_ai_use_proxy.isChecked()
+        want_text = self.chk_use_ai_text.isChecked()
+        want_vision = self.chk_use_ai_vision.isChecked()
+        timeout = min(45, self.ai_timeout.value()) if target == "auto" else self.ai_timeout.value()
+        sig = self.current_signature()
+        self._last_test_sig = sig
+        self._test_gen += 1
+        gen = self._test_gen
+
         self.btn_test_ai.setDisabled(True)
-        self.ai_status.setText("正在测试 AI 对话接口…")
+        self.btn_test_vision.setDisabled(True)
+        self.ai_status.setText("正在检测…")
+
+        label_prefix = {
+            "text": f"正在测试文本模型 {t_model}…",
+            "vision": f"正在测试视觉模型 {v_model}…",
+            "auto": "正在自动检测 AI 文本/视觉接口…",
+        }.get(target, "正在检测…")
+        self.set_link_banner("run", f"● {label_prefix}")
 
         def _run():
-            c = AIClient(base, key, model=model, timeout=timeout, max_retries=retries, use_proxy=proxy)
-            ok, msg = c.test_connection(model=model)
-            self.ai_async_result.emit("test", ok, msg)
+            c = AIClient(base, key, model=t_model, timeout=timeout, max_retries=1, use_proxy=proxy)
+            if target == "text":
+                ok, msg = c.test_connection(model=t_model)
+                self.ai_async_result.emit("test", ok, (gen, sig, msg, "text"))
+            elif target == "vision":
+                ok, msg = c.test_vision_connection(vision_model=v_model)
+                self.ai_async_result.emit("test", ok, (gen, sig, msg, "vision"))
+            else:
+                # auto：按已勾选的类型分别测试；仅启用视觉时不测文本
+                t_ok = None
+                t_msg = ""
+                v_ok = None
+                v_msg = ""
+                if want_text:
+                    t_ok, t_msg = c.test_connection(model=t_model)
+                if want_vision:
+                    cv = AIClient(base, key, model=v_model, timeout=timeout, max_retries=1, use_proxy=proxy)
+                    v_ok, v_msg = cv.test_vision_connection(vision_model=v_model)
+                ok_all = (t_ok is not False) and (v_ok is not False) and (t_ok is True or v_ok is True)
+                msgs = []
+                if t_ok is not None:
+                    msgs.append(f"文本[{t_model}]：{t_msg}")
+                if v_ok is not None:
+                    msgs.append(f"视觉[{v_model}]：{v_msg}")
+                self.ai_async_result.emit("test", ok_all, (gen, sig, "；".join(msgs), "auto"))
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -345,18 +494,41 @@ class EnginePage(QWidget):
             self.ai_status.setStyleSheet(f"color: {SUCCESS if ok else DANGER}; font-size: 12px;")
             if ok and ids:
                 cur_t, cur_v = self.ai_model.currentText(), self.ai_vision_model.currentText()
+                self.ai_model.blockSignals(True)
                 self.ai_model.clear()
                 self.ai_model.addItems(ids)
                 self.ai_model.setCurrentText(cur_t if cur_t else ids[0])
+                self.ai_model.blockSignals(False)
+                self.ai_vision_model.blockSignals(True)
                 self.ai_vision_model.clear()
                 self.ai_vision_model.addItems(ids)
                 self.ai_vision_model.setCurrentText(cur_v if cur_v else (ids[0] if ids else ""))
+                self.ai_vision_model.blockSignals(False)
                 self.mw.log(f"AI 模型列表拉取成功：{msg}")
         elif op == "test":
             self.btn_test_ai.setDisabled(False)
-            self.ai_status.setText(str(payload))
+            self.btn_test_vision.setDisabled(False)
+            gen, sig, msg, target_kind = payload
+            if gen != self._test_gen:
+                return  # 旧请求结果忽略
+            self.ai_status.setText(msg)
             self.ai_status.setStyleSheet(f"color: {SUCCESS if ok else DANGER}; font-size: 12px;")
-            self.mw.log(f"AI 连接测试：{payload}", "INFO" if ok else "WARN")
+
+            pname = AI_PROVIDERS.get(self.ai_provider.currentData(), {}).get("name", self.ai_provider.currentData())
+            if ok:
+                self.set_link_banner("ok", f"● AI 已接入并验证连通！服务商：{pname}\n文本模型：{self.ai_model.currentText()}　｜　视觉模型：{self.ai_vision_model.currentText() or self.ai_model.currentText()}\n详情：{msg}")
+                self.mw.settings["ai_verified"] = True
+                self.mw.settings["ai_verified_sig"] = self.current_signature()
+                self.mw.settings["ai_verified_note"] = msg
+            else:
+                self.set_link_banner("err", f"✕ AI 接口连接失败（当前勾选 AI 但未连通，批量处理时会自动回退本地离线引擎完成！）\n失败原因：{msg}\n请检查 API Key 是否正确、模型名是否存在、视觉模型是否支持图像，或点“恢复预设默认模型”。")
+                self.mw.settings["ai_verified"] = False
+                self.mw.settings["ai_verified_sig"] = self.current_signature()
+                self.mw.settings["ai_verified_note"] = msg
+            self.mw.save_settings()
+            if hasattr(self.mw, "refresh_ai_status"):
+                self.mw.refresh_ai_status()
+            self.ai_verified_changed.emit(ok, msg, self.current_signature())
 
     # ---- HaS ----
     def _test_has(self):
@@ -381,27 +553,38 @@ class EnginePage(QWidget):
     def _save(self):
         self.save_to_settings(self.mw.settings)
         self.mw.save_settings()
-        self._save_key_only()
+        self.save_api_key_current()
         self.mw.log("引擎设置已保存")
+        ai_on = self.chk_use_ai_text.isChecked() or self.chk_use_ai_vision.isChecked()
+        if ai_on:
+            self._test_ai(target="auto")
+        else:
+            self._mark_unverified("AI 未启用")
 
+    # ---- settings load / save ----
     def load_from_settings(self, s: dict):
         self._loading = True
         pidx = self.ai_provider.findData(s.get("ai_provider", "kimi"))
         self.ai_provider.setCurrentIndex(max(0, pidx))
-        self._loading = False
-        # 先触发一次 provider 默认填充，再用保存值覆盖
         self._on_provider_changed(self.ai_provider.currentIndex())
+        self._loading = False
 
+        self.ai_base_url.blockSignals(True)
         self.ai_base_url.setText(s.get("ai_base_url", self.ai_base_url.text()))
+        self.ai_base_url.blockSignals(False)
         pid = self.ai_provider.currentData() or "custom"
         self._loading_key = True
+        self.ai_api_key.blockSignals(True)
         self.ai_api_key.setText(s.get("ai_api_key") or load_api_key(pid))
+        self.ai_api_key.blockSignals(False)
         self._loading_key = False
 
         for combo, val in ((self.ai_model, s.get("ai_model", "")), (self.ai_vision_model, s.get("ai_vision_model", ""))):
+            combo.blockSignals(True)
             if val and combo.findText(val) < 0:
                 combo.addItem(val)
             combo.setCurrentText(val or "")
+            combo.blockSignals(False)
 
         self.chk_use_ai_text.setChecked(bool(s.get("use_ai_text", False)))
         self.chk_use_ai_vision.setChecked(bool(s.get("use_ai_vision", False)))
@@ -411,6 +594,17 @@ class EnginePage(QWidget):
         self.ai_chunk_chars.setValue(int(s.get("ai_chunk_chars", 3000)))
         labels = s.get("ai_vision_labels", ["人脸", "手写签名", "身份证", "银行卡", "二维码"])
         self.ai_vision_labels.setText("，".join(labels) if isinstance(labels, list) else str(labels))
+        self.chk_ai_consent.setChecked(bool(s.get("ai_privacy_consent", False)))
+
+        # 恢复已保存的验证状态展示
+        from ...core.settings import ai_config_signature
+        if s.get("ai_verified") and s.get("ai_verified_sig") == ai_config_signature(s) and self.current_signature() == s.get("ai_verified_sig"):
+            pname = AI_PROVIDERS.get(pid, {}).get("name", pid)
+            self.set_link_banner("ok", f"● AI 配置已验证连通（上次检测通过）\n服务商：{pname}　｜　文本模型：{s.get('ai_model')}　｜　视觉模型：{s.get('ai_vision_model') or s.get('ai_model')}\n启动后还会自动重新检测一次。")
+        elif s.get("use_ai_text") or s.get("use_ai_vision"):
+            self.set_link_banner("warn", "▲ AI 功能已勾选（尚未确认本次连通状态）— 软件将在启动后自动检测，也可点上方“测试文本模型”。")
+        else:
+            self.set_link_banner("neutral", "○ 当前未启用 AI 接口（开关未勾选），使用本地离线引擎")
 
         self.chk_rules.setChecked(s.get("use_rules", True))
         self.chk_has.setChecked(s.get("use_has", False))
@@ -427,22 +621,23 @@ class EnginePage(QWidget):
         self.watermark_edit.setText(s.get("watermark_text", ""))
         self._update_privacy_label()
 
-    def save_to_settings(self, s: dict):
+    def save_to_settings(self, s: dict, skip_key_write: bool = False):
         s["ai_provider"] = self.ai_provider.currentData() or "custom"
         s["ai_base_url"] = self.ai_base_url.text().strip()
         s["ai_model"] = self.ai_model.currentText().strip()
-        s["ai_vision_model"] = self.ai_vision_model.currentText().strip()
+        s["ai_vision_model"] = self.ai_vision_model.currentText().strip() or self.ai_model.currentText().strip()
         s["use_ai_text"] = self.chk_use_ai_text.isChecked()
         s["use_ai_vision"] = self.chk_use_ai_vision.isChecked()
         s["ai_vision_all_pdf"] = self.chk_ai_vision_all_pdf.isChecked()
-        s["ai_use_proxy"] = self.ai_use_proxy.isChecked()
+        s["ai_use_proxy"] = self.chk_ai_use_proxy.isChecked()
         s["ai_timeout"] = self.ai_timeout.value()
         s["ai_chunk_chars"] = self.ai_chunk_chars.value()
         raw_labels = self.ai_vision_labels.text().replace("，", ",")
         s["ai_vision_labels"] = [l.strip() for l in raw_labels.split(",") if l.strip()]
+        s["ai_privacy_consent"] = self.chk_ai_consent.isChecked()
 
-        # Key 只进凭据管理器，写入 settings 字典前绝不落盘（SettingsStore.save 也会过滤）
-        save_api_key(s["ai_provider"], self.ai_api_key.text())
+        if not skip_key_write:
+            save_api_key(s["ai_provider"], self.ai_api_key.text())
 
         s["use_rules"] = self.chk_rules.isChecked()
         s["use_has"] = self.chk_has.isChecked()

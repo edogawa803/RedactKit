@@ -43,6 +43,12 @@ class Detector:
         self._ai_client: AIClient | None = None
         self.errors: list[str] = []
         self.regex_timeouts: int = 0
+        self._reported_tags: set[str] = set()
+
+    def record_error_once(self, tag: str, msg: str) -> None:
+        if tag not in self._reported_tags:
+            self._reported_tags.add(tag)
+            self.errors.append(msg)
 
     def make_context(self):
         from .replacer import RedactionContext
@@ -63,6 +69,7 @@ class Detector:
                 timeout=self.ai_timeout,
                 max_retries=self.ai_max_retries,
                 use_proxy=self.ai_use_proxy,
+                shared_state=self.settings.get("_ai_breaker_state"),
             )
         return self._ai_client
 
@@ -203,10 +210,17 @@ class Detector:
         # 6. AI 通用大模型 NER
         do_ai = self.use_ai if use_ai is None else use_ai
         if do_ai:
-            try:
-                matches.extend(self.detect_ai_only(text))
-            except Exception as exc:
-                self.errors.append(f"AI NER 请求失败（已回退本地结果）：{exc}")
+            breaker = self.settings.get("_ai_breaker_state") or {}
+            if breaker.get("tripped"):
+                self.record_error_once("ai_tripped", f"AI 接口不可用，已自动切换本地规则继续处理（{breaker.get('reason', '')[:120]}）")
+            else:
+                try:
+                    matches.extend(self.detect_ai_only(text))
+                except Exception as exc:
+                    if breaker.get("tripped"):
+                        self.record_error_once("ai_tripped", f"AI 接口连续失败已熔断，剩余内容使用本地规则完成（{str(exc)[:120]}）")
+                    else:
+                        self.record_error_once("ai_err", f"AI NER 请求失败（已回退本地规则结果）：{str(exc)[:160]}")
 
         # 7. 人名指代补全：上下文已确认的人名在全文其余位置一并识别
         if do_rules and "PERSON" in self.entity_types:

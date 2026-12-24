@@ -164,6 +164,14 @@ class RedactPage(QWidget):
             stats_row.addWidget(c, 1)
         root.addLayout(stats_row)
 
+        self.mode_banner = QLabel("当前识别模式：本地离线引擎")
+        self.mode_banner.setWordWrap(True)
+        self.mode_banner.setStyleSheet(
+            "background-color: rgba(77, 107, 254, 0.10); border: 1px solid rgba(77, 107, 254, 0.35);"
+            " color: #B9C8FF; border-radius: 7px; padding: 8px 12px; font-size: 12px;"
+        )
+        root.addWidget(self.mode_banner)
+
         # Drop banner
         self.drop = DropBanner()
         self.drop.paths_dropped.connect(self.add_paths)
@@ -540,6 +548,17 @@ class RedactPage(QWidget):
             self.stop_requested.emit()
         else:
             self.start_requested.emit()
+
+    def set_mode_banner(self, text: str, level: str = "info"):
+        colors = {
+            "ok": ("rgba(59, 167, 118, 0.12)", "rgba(59, 167, 118, 0.5)", "#6EE7B7"),
+            "warn": ("rgba(210, 153, 34, 0.13)", "rgba(210, 153, 34, 0.55)", "#FCD34D"),
+            "err": ("rgba(229, 83, 75, 0.12)", "rgba(229, 83, 75, 0.5)", "#FCA5A5"),
+            "info": ("rgba(77, 107, 254, 0.10)", "rgba(77, 107, 254, 0.35)", "#B9C8FF"),
+        }
+        bg, border, fg = colors.get(level, colors["info"])
+        self.mode_banner.setStyleSheet(f"background-color: {bg}; border: 1px solid {border}; color: {fg}; border-radius: 7px; padding: 8px 12px; font-size: 12px;")
+        self.mode_banner.setText(text)
 
     def _on_workflow_changed(self, _idx=None):
         self._update_run_button_text()

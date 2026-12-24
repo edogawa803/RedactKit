@@ -177,7 +177,10 @@ class MainWindow(QMainWindow):
         self.redact_page.load_from_settings(self.settings)
         self.rules_page.load_from_settings(self.settings)
         self.engine_page.load_from_settings(self.settings)
+        self.engine_page.ai_verified_changed.connect(self._on_ai_verified_changed)
         self._sync_engine_badge()
+        self.refresh_ai_status()
+        QTimer.singleShot(800, self.engine_page.schedule_initial_check)
 
         self.redact_page.start_requested.connect(self.start_batch)
         self.redact_page.stop_requested.connect(self.stop_batch)
@@ -253,18 +256,47 @@ class MainWindow(QMainWindow):
         self.license_dialog.show()
 
     def _sync_engine_badge(self):
-        ai_on = self.settings.get("use_ai_text") or self.settings.get("use_ai_vision")
-        if ai_on:
-            self.engine_dot_label.setText("● 本地引擎 + AI API")
-        elif self.settings.get("use_has"):
-            self.engine_dot_label.setText("● 本地规则 + HaS NER")
+        self.refresh_ai_status()
+
+    def _on_ai_verified_changed(self, ok: bool, msg: str, sig: str):
+        self.refresh_ai_status()
+
+    def refresh_ai_status(self):
+        s = self.settings
+        ai_text = bool(s.get("use_ai_text"))
+        ai_vis = bool(s.get("use_ai_vision"))
+        ai_on = ai_text or ai_vis
+        from ..core.settings import ai_config_signature
+        verified = bool(s.get("ai_verified")) and s.get("ai_verified_sig") == ai_config_signature(s)
+
+        if not ai_on:
+            base_txt = "当前识别引擎：本地离线规则 + PP-OCRv4 OCR + 本地视觉检测（未启用 AI）"
+            self.redact_page.set_mode_banner(base_txt, "info")
+            self.engine_dot_label.setText("● 本地离线引擎运行中")
+        elif verified:
+            tags = []
+            if ai_text:
+                tags.append(f"AI文本 {s.get('ai_model')}")
+            if ai_vis:
+                tags.append(f"AI视觉 {s.get('ai_vision_model') or s.get('ai_model')}")
+            base_txt = f"当前识别引擎：本地离线兜底 + {' + '.join(tags)} · ✔ 已验证接入连通"
+            self.redact_page.set_mode_banner(base_txt, "ok")
+            self.engine_dot_label.setText(f"● AI 已接入：{s.get('ai_model') if ai_text else s.get('ai_vision_model')}")
         else:
-            self.engine_dot_label.setText("● 本地规则引擎就绪")
-        ocr_state = "OCR v4 开启" if self.settings.get("ocr_enabled", True) else "OCR 关闭"
-        seal_state = "印章开启" if self.settings.get("redact_seals") else "印章关闭"
-        face_state = "人脸开启" if self.settings.get("face_detect_enabled") else ""
-        parts = [x for x in (ocr_state, seal_state, face_state) if x]
-        self.engine_sub_label.setText(" · ".join(parts))
+            tags = []
+            if ai_text:
+                tags.append(f"AI文本({s.get('ai_model')})")
+            if ai_vis:
+                tags.append(f"AI视觉({s.get('ai_vision_model') or s.get('ai_model')})")
+            self.redact_page.set_mode_banner(
+                f"当前识别引擎：已勾选 {' + '.join(tags)}，但尚未确认连通 — 可去「引擎与模型」测试；若接口不通会自动回退本地离线引擎完成",
+                "warn",
+            )
+            self.engine_dot_label.setText("● AI 已勾选（待验证/将自动回退）")
+
+        ocr_state = "OCR v4 开" if s.get("ocr_enabled", True) else "OCR 关"
+        seal_state = "印章 开" if s.get("redact_seals") else "印章 关"
+        self.engine_sub_label.setText(f"{ocr_state} · {seal_state}")
 
     def rules_modified_from_preset(self, pid: str, types: list[str], seal: bool):
         self.settings["preset_id"] = pid
@@ -287,26 +319,64 @@ class MainWindow(QMainWindow):
         if not self.settings.get("output_dir"):
             self.settings["output_dir"] = default_output_dir()
         self.save_settings()
-        self._sync_engine_badge()
+        self.refresh_ai_status()
 
-    # ---- cloud AI privacy confirm ----
-    def _confirm_cloud_ai(self, s: dict) -> bool:
+    # ---- cloud AI privacy consent（一次确认记住授权；强制置顶防遮挡锁死） ----
+    def _cloud_consent_action(self, s: dict, parent_widget=None) -> str:
         if not (s.get("use_ai_text") or s.get("use_ai_vision")):
-            return True
-        url = s.get("ai_base_url", "")
-        if is_local_or_private_url(url):
-            return True
-        ret = QMessageBox.warning(
-            self,
-            "确认使用外部云端 AI 接口",
-            f"您已开启 AI 识别功能，服务地址为：\n{url}\n\n识别阶段未脱敏的原文文本（开启视觉时还包括页面图片）会发送至该外部服务器，可能产生 API 调用费用。\n\n请确认相关文件不属于涉密或禁止外传的卷宗材料。是否继续？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        return ret == QMessageBox.StandardButton.Yes
+            return "cloud"
+        if is_local_or_private_url(s.get("ai_base_url", "")):
+            return "cloud"
+        if s.get("ai_privacy_consent"):
+            return "cloud"
 
-    # ---- batch lifecycle ----
+        box = QMessageBox(parent_widget or self)
+        box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        box.setWindowModality(Qt.WindowModality.ApplicationModal)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("云端 AI 外传确认（仅首次确认一次）")
+        box.setText(
+            f"您已开启 AI 识别功能：\n服务地址：{s.get('ai_base_url')}\n文本模型：{s.get('ai_model')}\n视觉模型：{s.get('ai_vision_model')}\n\n"
+            "识别阶段未脱敏的原文文本（或页面图片）会发送至该外部服务器。\n"
+            "确认材料非涉密且允许外传后，选择下方按钮："
+        )
+        btn_ok = box.addButton("同意使用云端 AI（记住不再询问）", QMessageBox.ButtonRole.AcceptRole)
+        btn_local = box.addButton("本次仅用本地引擎继续（不调用 AI）", QMessageBox.ButtonRole.ActionRole)
+        btn_no = box.addButton("取消任务", QMessageBox.ButtonRole.RejectRole)
+        box.show()
+        box.raise_()
+        box.activateWindow()
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == btn_ok:
+            s["ai_privacy_consent"] = True
+            self.engine_page.chk_ai_consent.setChecked(True)
+            self.save_settings()
+            return "cloud"
+        if clicked == btn_local:
+            return "local_once"
+        return "cancel"
+
     def start_batch(self):
+        try:
+            self._start_batch_impl()
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            self.log(f"启动批量脱敏失败（界面异常）：{exc}", "ERROR")
+            self.redact_page.set_running(False)
+            self.redact_page.status_label.setText(f"启动失败：{exc}")
+            box = QMessageBox(self)
+            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            box.setIcon(QMessageBox.Icon.Critical)
+            box.setWindowTitle("启动失败（错误详情）")
+            box.setText(f"点击开始脱敏时发生异常，已停止启动。错误信息：\n{exc}\n\n可打开“运行日志”页查看详情，或切换到「本次仅用本地引擎」重试。")
+            box.show()
+            box.raise_()
+            box.activateWindow()
+            box.exec()
+
+    def _start_batch_impl(self):
         self._collect_all_page_settings()
         s = self.settings
         if not self.redact_page.tasks:
@@ -318,12 +388,15 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "输出目录无效", f"无法创建输出文件夹：\n{out_dir}\n\n{exc}")
             return
-        if not self._confirm_cloud_ai(s):
+
+        action = self._cloud_consent_action(s)
+        if action == "cancel":
+            self.redact_page.status_label.setText("已取消本次任务")
             return
 
         mode = "scan" if s.get("workflow_mode", "review") == "review" else "direct"
         target_tasks = list(self.redact_page.tasks)
-        self._launch_worker(target_tasks, mode)
+        self._launch_worker(target_tasks, mode, local_once=(action == "local_once"))
 
     def retry_failed_tasks(self):
         self._collect_all_page_settings()
@@ -331,13 +404,18 @@ class MainWindow(QMainWindow):
         if not failed:
             QMessageBox.information(self, "没有失败项", "当前队列中没有失败的任务。")
             return
-        if not self._confirm_cloud_ai(self.settings):
+        action = self._cloud_consent_action(self.settings)
+        if action == "cancel":
             return
         mode = "scan" if self.settings.get("workflow_mode", "review") == "review" else "direct"
-        self._launch_worker(failed, mode, keep_other_tasks=True)
+        self._launch_worker(failed, mode, keep_other_tasks=True, local_once=(action == "local_once"))
 
-    def _launch_worker(self, target_tasks: list, mode: str, keep_other_tasks: bool = False):
+    def _launch_worker(self, target_tasks: list, mode: str, keep_other_tasks: bool = False, local_once: bool = False):
         s_run = dict(self.settings)
+        if local_once:
+            s_run["use_ai_text"] = False
+            s_run["use_ai_vision"] = False
+            self.log("按您的选择：本次仅使用本地离线引擎运行（不调用云端 AI，不改变保存的 AI 设置）", "INFO")
         for t in target_tasks:
             t.status = "待处理"
             t.hits = 0
@@ -358,10 +436,21 @@ class MainWindow(QMainWindow):
         self.redact_page.progress.setValue(0)
         self.redact_page.status_label.setText("正在启动本地脱敏引擎…" if mode != "apply" else "正在按复核结果导出文件…")
         verb = {"scan": "开始并发识别", "apply": "开始按复核结果导出", "direct": "开始直接批量脱敏"}[mode]
-        self.log(f"{verb}：共 {len(target_tasks)} 个文件（输出目录：{s_run['output_dir']}）")
+        from ..core.pipeline import _describe_active_engines
+        engine_desc = _describe_active_engines(s_run)
+        self.log(f"{verb}：共 {len(target_tasks)} 个文件，引擎=[{engine_desc}]（输出目录：{s_run['output_dir']}）")
+        self.redact_page.status_label.setText(f"已启动（{engine_desc}），正在处理第 1 个文件…")
         self.worker.start()
 
     def start_apply_from_review(self, dlg: ReviewDialog):
+        try:
+            self._start_apply_from_review_impl(dlg)
+        except Exception as exc:
+            self.log(f"复核导出启动失败：{exc}", "ERROR")
+            dlg.set_export_running(False)
+            QMessageBox.critical(dlg, "导出启动失败", f"启动导出时发生错误：\n{exc}")
+
+    def _start_apply_from_review_impl(self, dlg: ReviewDialog):
         if self.worker and self.worker.isRunning():
             QMessageBox.information(dlg, "任务运行中", "当前已有后台任务在运行，请稍候。")
             return

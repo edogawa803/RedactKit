@@ -13,30 +13,38 @@ AI_PROVIDERS = {
     "kimi": {
         "name": "Kimi（Moonshot 月之暗面）",
         "base_url": "https://api.moonshot.cn/v1",
-        "text_models": ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
-        "vision_models": [],
-        "hint": "Kimi 支持 OpenAI 兼容接口。若需视觉定位，请点“拉取模型列表”选择支持图像输入的模型。",
+        "default_model": "kimi-k3",
+        "default_vision": "kimi-k3",
+        "text_models": ["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"],
+        "vision_models": ["kimi-k3", "kimi-k3.1-pro"],
+        "hint": "已默认填好文本模型 kimi-k3 与视觉模型 kimi-k3（均支持图像）。填入平台 API Key 后点“测试文本 / 测试视觉”或开启开关即可自动检测。",
     },
     "deepseek": {
         "name": "DeepSeek",
         "base_url": "https://api.deepseek.com",
-        "text_models": ["deepseek-chat", "deepseek-reasoner"],
-        "vision_models": [],
-        "hint": "DeepSeek 官方接口主要用于文本推理，文字 NER 可直接使用 deepseek-chat；视觉定位请换用支持视觉的模型或单独配置视觉模型。",
+        "default_model": "deepseek-flash",
+        "default_vision": "deepseek-flash",
+        "text_models": ["deepseek-flash", "deepseek-v4-pro"],
+        "vision_models": ["deepseek-flash"],
+        "hint": "已默认填好文本模型 deepseek-flash 与视觉模型 deepseek-flash（官方支持图像理解）。文本识别自动关闭思考模式加速；deepseek-v4-pro 不支持图片，请勿用作视觉模型。",
     },
     "openai": {
         "name": "OpenAI GPT",
         "base_url": "https://api.openai.com/v1",
-        "text_models": ["gpt-4o-mini", "gpt-4o"],
+        "default_model": "gpt-4o-mini",
+        "default_vision": "gpt-4o-mini",
+        "text_models": ["gpt-4o-mini", "gpt-4o", "gpt-5-mini"],
         "vision_models": ["gpt-4o-mini", "gpt-4o"],
-        "hint": "OpenAI GPT 的 gpt-4o / gpt-4o-mini 同时支持文本与图像输入。国内网络访问需自行确保网络可达或配置代理。",
+        "hint": "已默认填好文本与视觉模型 gpt-4o-mini（支持文本与图像）。国内网络访问需确保网络可达或在下方勾选走系统代理。",
     },
     "custom": {
         "name": "自定义 OpenAI 兼容（vLLM / Ollama / 内网）",
         "base_url": "http://127.0.0.1:11434/v1",
-        "text_models": [],
-        "vision_models": [],
-        "hint": "支持任意 OpenAI 兼容 /chat/completions 接口。本机 Ollama 默认 http://127.0.0.1:11434/v1，通常 API Key 可留空。",
+        "default_model": "qwen2.5:7b",
+        "default_vision": "qwen2.5vl:7b",
+        "text_models": ["qwen2.5:7b"],
+        "vision_models": ["qwen2.5vl:7b"],
+        "hint": "支持任意 OpenAI 兼容 /chat/completions 接口。本机 Ollama 默认 http://127.0.0.1:11434/v1，通常 API Key 可留空，视觉模型需选多模态模型。",
     },
 }
 
@@ -190,7 +198,7 @@ def parse_ner_entities(raw_obj) -> list[dict]:
 
 
 class AIClient:
-    """OpenAI 兼容多模型接口客户端（Kimi / DeepSeek / OpenAI GPT / vLLM / Ollama）。"""
+    """OpenAI 兼容多模型接口客户端（Kimi / DeepSeek / OpenAI GPT / vLLM / Ollama），内置熔断防卡死。"""
 
     def __init__(
         self,
@@ -200,10 +208,12 @@ class AIClient:
         timeout: int = 60,
         max_retries: int = 3,
         use_proxy: bool = False,
+        shared_state: dict | None = None,
     ):
         self.base_url = (base_url or "").strip().rstrip("/")
-        if self.base_url.endswith("/chat/completions"):
-            self.base_url = self.base_url[: -len("/chat/completions")]
+        for suffix in ("/chat/completions", "/chat/completion"):
+            if self.base_url.endswith(suffix):
+                self.base_url = self.base_url[: -len(suffix)]
         self.api_key = (api_key or "").strip()
         self.model = (model or "").strip()
         self.timeout = max(10, int(timeout or 60))
@@ -213,6 +223,10 @@ class AIClient:
         self._lock = threading.Lock()
         self.prompt_tokens = 0
         self.completion_tokens = 0
+        self._st = shared_state if shared_state is not None else {}
+        self._st.setdefault("tripped", False)
+        self._st.setdefault("reason", "")
+        self._st.setdefault("fails", 0)
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -220,11 +234,15 @@ class AIClient:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
 
+    def _trip(self, reason: str) -> None:
+        self._st["tripped"] = True
+        self._st["reason"] = reason
+
     def list_models(self) -> tuple[bool, list[str], str]:
         if not self.base_url:
             return False, [], "请先填写接口地址 Base URL"
         try:
-            r = self.session.get(f"{self.base_url}/models", headers=self._headers(), timeout=min(self.timeout, 20))
+            r = self.session.get(f"{self.base_url}/models", headers=self._headers(), timeout=(8, min(self.timeout, 15)))
             if r.status_code >= 400:
                 return False, [], f"HTTP {r.status_code}：{r.text[:180]}"
             data = r.json().get("data") or []
@@ -233,41 +251,67 @@ class AIClient:
         except Exception as exc:
             return False, [], f"连接失败：{exc}"
 
-    def chat(self, messages: list[dict], model: str | None = None, max_tokens: int = 2048, json_mode: bool = True) -> str:
+    def _apply_provider_extras(self, payload: dict) -> None:
+        """按平台官方参数规范做适配：不强制传 temperature（Kimi K3 固定 1.0 会拒绝 0.0）。"""
+        url = self.base_url.lower()
+        model = str(payload.get("model", "")).lower()
+        if "deepseek" in url or model.startswith("deepseek"):
+            # 官方 OpenAI 格式关闭思考参数，避免默认 thinking=high 拖慢并消耗 JSON 输出预算
+            payload["thinking"] = {"type": "disabled"}
+        elif "moonshot" in url or "kimi" in url or model.startswith("kimi"):
+            if "kimi" in model:
+                payload["reasoning_effort"] = "low"
+            # 老 moonshot-v1 系列不支持 reasoning_effort 时由 400 回退自动剥除
+
+    def chat(self, messages: list[dict], model: str | None = None, max_tokens: int = 2048, json_mode: bool = True, ignore_trip: bool = False) -> str:
+        if self._st.get("tripped") and not ignore_trip:
+            raise RuntimeError(f"AI 已熔断跳过（原因：{self._st.get('reason')}）")
         if not self.base_url:
             raise RuntimeError("AI 接口地址为空")
         use_model = (model or self.model or "").strip()
         if not use_model:
             raise RuntimeError("AI 模型名称（model）为空，请填写或点击“拉取模型列表”选择")
 
-        payload = {
+        payload: dict = {
             "model": use_model,
             "messages": messages,
-            "temperature": 0.0,
             "max_tokens": int(max_tokens),
         }
+        self._apply_provider_extras(payload)
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
         last_err = ""
-        json_fallback_done = False
-        for attempt in range(self.max_retries):
+        strip_queue = ["response_format", "reasoning_effort", "thinking"]
+        max_attempts = min(5, max(self.max_retries + 2, 4))
+        attempt = 0
+        while attempt < max_attempts:
+            if self._st.get("tripped") and not ignore_trip:
+                raise RuntimeError(f"AI 已熔断跳过（原因：{self._st.get('reason')}）")
+            attempt += 1
             try:
                 r = self.session.post(
                     f"{self.base_url}/chat/completions",
                     headers=self._headers(),
                     json=payload,
-                    timeout=self.timeout,
+                    timeout=(10, self.timeout),  # 连接 10 秒快速失败，读取使用配置超时
                 )
-                if r.status_code == 400 and "response_format" in payload and not json_fallback_done:
-                    payload.pop("response_format", None)
-                    json_fallback_done = True
-                    continue
-                if r.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries - 1:
-                    time.sleep(min(2 ** attempt, 8))
+                if r.status_code == 400:
+                    while strip_queue and strip_queue[0] not in payload:
+                        strip_queue.pop(0)
+                    if strip_queue:
+                        field = strip_queue.pop(0)
+                        payload.pop(field, None)
+                        continue
+                if r.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries + 1:
+                    time.sleep(min(2 ** (attempt - 1), 4))
                     continue
                 if r.status_code >= 400:
-                    raise RuntimeError(f"HTTP {r.status_code}：{r.text[:240]}")
+                    msg_err = f"HTTP {r.status_code}：{r.text[:220]}"
+                    last_err = msg_err
+                    if r.status_code in (400, 401, 403, 404, 422):
+                        self._trip(msg_err)
+                    break
                 data = r.json()
                 usage = data.get("usage") or {}
                 with self._lock:
@@ -277,32 +321,59 @@ class AIClient:
                 content = msg.get("content") or ""
                 if isinstance(content, list):
                     content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-                return str(content)
+                content = str(content)
+                if not content.strip():
+                    raise RuntimeError("模型返回内容为空（可能思考 token 占满预算，已自动尝试关闭思考）")
+                self._st["fails"] = 0
+                return content
             except RuntimeError as exc:
                 last_err = str(exc)
-                # 非限流/服务器错误直接抛出
-                if not any(code in last_err for code in ("429", "500", "502", "503", "504")):
-                    raise
+                if "HTTP" in last_err and not any(code in last_err for code in ("429", "500", "502", "503", "504")):
+                    self._st["fails"] = self._st.get("fails", 0) + 1
+                    break
+                self._st["fails"] = self._st.get("fails", 0) + 1
             except Exception as exc:
-                last_err = str(exc)
-            if attempt < self.max_retries - 1:
-                time.sleep(min(2 ** attempt, 8))
+                last_err = f"{type(exc).__name__}: {exc}"
+                self._st["fails"] = self._st.get("fails", 0) + 1
+            if self._st.get("fails", 0) >= 2:
+                self._trip(last_err)
+                break
+            if attempt < min(self.max_retries, 2):
+                time.sleep(min(1.5 * (attempt), 3))
+
         raise RuntimeError(f"AI 接口请求失败：{last_err}")
 
     def test_connection(self, model: str | None = None) -> tuple[bool, str]:
+        t0 = time.time()
         try:
             content = self.chat(
                 [{"role": "user", "content": '请只返回 JSON：{"ok": true}'}],
                 model=model,
-                max_tokens=64,
+                max_tokens=512,
+                ignore_trip=True,
             )
+            ms = int((time.time() - t0) * 1000)
             obj = extract_json_object(content)
             if obj is not None:
-                return True, f"连接成功（模型 {(model or self.model)} 正常返回 JSON）"
-            return True, f"连接成功（模型返回：{content[:60]}）"
+                return True, f"连接成功（模型 {(model or self.model)} 正常返回，耗时 {ms}ms）"
+            return True, f"连接成功（耗时 {ms}ms，返回：{content[:50]}）"
         except Exception as exc:
-            # 部分服务 /models 开放但对话受限，给出详细错误
             return False, str(exc)
+
+    def test_vision_connection(self, vision_model: str | None = None) -> tuple[bool, str]:
+        import numpy as np
+
+        m = (vision_model or self.model).strip()
+        if not m:
+            return False, "视觉模型名称为空"
+        t0 = time.time()
+        try:
+            img = np.full((128, 128, 3), 255, dtype=np.uint8)
+            self.ground_visuals(img, ["人脸"], model=m)
+            ms = int((time.time() - t0) * 1000)
+            return True, f"视觉模型 {m} 连接成功（已确认支持图片输入并返回结果，耗时 {ms}ms）"
+        except Exception as exc:
+            return False, f"视觉模型测试失败：{exc}"
 
     def ner(self, text: str, type_defs: list[dict], model: str | None = None) -> list[dict]:
         if not text.strip() or not type_defs:
@@ -314,7 +385,7 @@ class AIClient:
                 {"role": "user", "content": prompt},
             ],
             model=model,
-            max_tokens=2048,
+            max_tokens=4096,
         )
         obj = extract_json_object(content)
         raw_items = parse_ner_entities(obj)
@@ -370,7 +441,7 @@ class AIClient:
         content = self.chat(
             [{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": data_uri}}]}],
             model=model,
-            max_tokens=2048,
+            max_tokens=4096,
         )
         obj = extract_json_object(content)
         raw_boxes: list[tuple[str, list]] = []

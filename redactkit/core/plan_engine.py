@@ -181,7 +181,7 @@ def _collect_text_pdf_rects(page, detector, settings: dict, builder: EntityBuild
     return out
 
 
-def scan_file(input_path: Path, settings: dict) -> dict:
+def scan_file(input_path: Path, settings: dict, page_progress_cb=None) -> dict:
     from .detector import Detector
 
     detector = Detector(settings)
@@ -251,6 +251,8 @@ def scan_file(input_path: Path, settings: dict) -> dict:
         pages = []
         try:
             for i in range(len(src)):
+                if page_progress_cb:
+                    page_progress_cb(i, len(src), f"{input_path.name} 第 {i + 1}/{len(src)} 页")
                 page = src[i]
                 plain_text = page.get_text("text").strip()
                 is_scanned = len(plain_text) < 15 and (settings.get("ocr_enabled", True) or settings.get("redact_seals", True))
@@ -300,8 +302,10 @@ def scan_file(input_path: Path, settings: dict) -> dict:
                                 builder.add_visual(k, f"VISUAL:{k.split(':', 2)[-1]}", f"AI视觉·{k.split(':', 2)[-1]}", c)
                             rects.extend(vrects)
                         except Exception as exc:
-                            detector.errors.append(f"PDF 页 AI 视觉定位失败：{exc}")
+                            detector.record_error_once("ai_vision_err", f"PDF 页 AI 视觉定位失败（已回退本地检测）：{str(exc)[:140]}")
                     pages.append({"page": i, "scanned": False, "rects": rects})
+                if page_progress_cb:
+                    page_progress_cb(i + 1, len(src), f"{input_path.name} 第 {i + 1}/{len(src)} 页")
         finally:
             src.close()
         plan.update({"kind": "pdf", "pages": pages})

@@ -158,6 +158,16 @@ def rects_for_span_on_segment(seg_text: str, spans: list, start: int, end: int, 
     return out
 
 
+def _red_pixel_ratio(img_bgr: np.ndarray) -> float:
+    import cv2
+
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    mask1 = cv2.inRange(hsv, (0, 55, 60), (14, 255, 255))
+    mask2 = cv2.inRange(hsv, (155, 55, 60), (180, 255, 255))
+    red_px = int(cv2.countNonZero(mask1)) + int(cv2.countNonZero(mask2))
+    return red_px / max(1, img_bgr.shape[0] * img_bgr.shape[1])
+
+
 def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bool = True) -> dict:
     """对一张图像执行本地文字规则、红墨抑制补检、AI 语义映射与视觉目标检测，返回可持久化/复核的坐标数据。"""
     ocr_enabled = settings.get("ocr_enabled", True)
@@ -222,8 +232,8 @@ def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bo
             for m in ms:
                 add_text_occurrence(m, rects_for_span_on_segment(seg_text, spans, m.start, m.end, img_bgr))
 
-        # 红墨抑制二次识别：涂白红色印章墨迹后补检被压住的文字
-        if red_ink:
+        # 红墨抑制二次识别：仅当页面确实存在红章墨迹时才跑第二遍 OCR（无红章页直接跳过，省一半时间）
+        if red_ink and _red_pixel_ratio(img_bgr) > 0.0004:
             white_img = red_ink_suppression_image(img_bgr)
             pass2_boxes = run_ocr_on_array(white_img)
             ocr_items.extend({"text": b.text, "box": b.box} for b in pass2_boxes if b.score >= 0.5)
@@ -303,7 +313,7 @@ def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bo
                 entities[key]["count"] += 1
                 draw_boxes.setdefault(key, []).extend([rect])
         except Exception as exc:
-            detector.errors.append(f"AI 视觉定位失败：{exc}")
+            detector.record_error_once("ai_vision_err", f"AI 视觉定位失败（已跳过剩余失败图像的视觉调用并继续本地处理）：{str(exc)[:140]}")
 
     flat_boxes = [
         {"box": [int(r[0]), int(r[1]), int(r[2]), int(r[3])], "key": key}

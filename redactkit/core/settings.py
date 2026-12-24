@@ -69,7 +69,49 @@ def default_config() -> dict:
         "ai_vision_all_pdf": False,
         "ai_vision_labels": ["人脸", "手写签名", "身份证", "银行卡", "二维码"],
         "ai_chunk_chars": 3000,
+        "ai_privacy_consent": False,
+        "ai_verified": False,
+        "ai_verified_sig": "",
+        "ai_verified_note": "",
     }
+
+
+def ai_config_signature(s: dict) -> str:
+    return "|".join([
+        str(s.get("ai_provider", "custom")),
+        str(s.get("ai_base_url", "")).strip().rstrip("/"),
+        str(s.get("ai_model", "")).strip(),
+        str(s.get("ai_vision_model", "") or s.get("ai_model", "")).strip(),
+    ])
+
+
+def _migrate_old_ai_settings(cfg: dict) -> None:
+    from .ai_client import AI_PROVIDERS
+
+    pid = cfg.get("ai_provider", "kimi")
+    info = AI_PROVIDERS.get(pid, AI_PROVIDERS["custom"])
+    url = str(cfg.get("ai_base_url", "")).lower()
+    m = str(cfg.get("ai_model", "") or "")
+    vm = str(cfg.get("ai_vision_model", "") or "")
+
+    if "deepseek" in url:
+        if m in ("", "deepseek-chat", "deepseek-reasoner"):
+            cfg["ai_model"] = "deepseek-flash"
+        if vm in ("", "deepseek-chat", "deepseek-reasoner"):
+            cfg["ai_vision_model"] = "deepseek-flash"
+    elif "moonshot" in url or "kimi" in url:
+        if m == "" or m.startswith("kimi-k2"):
+            cfg["ai_model"] = info.get("default_model", "kimi-k3")
+        if vm == "" or vm.startswith("kimi-k2"):
+            cfg["ai_vision_model"] = info.get("default_vision", "kimi-k3")
+    elif "openai" in url:
+        if m == "":
+            cfg["ai_model"] = info.get("default_model", "gpt-4o-mini")
+        if vm == "":
+            cfg["ai_vision_model"] = info.get("default_vision", "gpt-4o-mini")
+    if not vm and pid in AI_PROVIDERS and "ai_vision_model" in AI_PROVIDERS[pid]:
+        if not cfg.get("ai_vision_model"):
+            cfg["ai_vision_model"] = AI_PROVIDERS[pid].get("default_vision", "")
 
 
 SENSITIVE_SETTINGS_KEYS = ("ai_api_key",)
@@ -93,12 +135,18 @@ class SettingsStore:
                     cfg.update(saved)
             except Exception:
                 pass
+        _migrate_old_ai_settings(cfg)
+        if cfg.get("ai_verified_sig") != ai_config_signature(cfg):
+            cfg["ai_verified"] = False
         return cfg
 
     def save(self, data: dict | None = None) -> None:
         if data is not None:
             self.dict = data
         clean = {k: v for k, v in self.dict.items() if k not in SENSITIVE_SETTINGS_KEYS}
+        if clean.get("ai_verified") and clean.get("ai_verified_sig") != ai_config_signature(clean):
+            clean["ai_verified"] = False
+            self.dict["ai_verified"] = False
         tmp = self.file.with_suffix(".tmp")
         tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.file)

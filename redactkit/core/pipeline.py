@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -25,7 +26,6 @@ class FileTask:
     seals: int = 0
     plan: dict | None = None
 
-    # 持久化时不需要重复存储 plan（由 TaskStore 单独压缩列保存）
     def plan_ref(self):
         return self.plan
 
@@ -90,6 +90,21 @@ def write_report(out_dir: Path, results: list[FileTask], settings: dict) -> Path
     return report_path
 
 
+def _describe_active_engines(settings: dict) -> str:
+    parts = []
+    if settings.get("use_rules", True):
+        parts.append("本地规则")
+    if settings.get("ocr_enabled", True):
+        parts.append("OCR v4")
+    if settings.get("use_has"):
+        parts.append("HaS")
+    if settings.get("use_ai_text"):
+        parts.append(f"AI文本({settings.get('ai_model')})")
+    if settings.get("use_ai_vision"):
+        parts.append(f"AI视觉({settings.get('ai_vision_model') or settings.get('ai_model')})")
+    return " + ".join(parts) if parts else "自定义规则"
+
+
 def scan_tasks(
     tasks: list[FileTask],
     settings: dict,
@@ -107,6 +122,10 @@ def scan_tasks(
         return []
 
     concurrency = max(1, min(4, int(settings.get("scan_concurrency", 2) or 2)))
+    settings_run = dict(settings)
+    breaker: dict = {}
+    settings_run["_ai_breaker_state"] = breaker
+
     pending = []
     for t in tasks:
         if cancel_event is not None and cancel_event.is_set():
@@ -115,9 +134,18 @@ def scan_tasks(
             continue
         pending.append(t)
 
-    done_count = 0
-    if log_cb and settings.get("use_ai_text"):
-        log_cb(f"已启用 AI 文本 NER（模型 {settings.get('ai_model')}，并发 {concurrency}）", "INFO")
+    prog = [0.0] * len(tasks)
+    plock = threading.Lock()
+    task_index = {id(t): i for i, t in enumerate(tasks)}
+
+    def report_overall(label: str):
+        with plock:
+            pct = sum(prog) / max(1, len(tasks)) * 100
+        if progress_cb:
+            progress_cb(min(99.5, pct), label)
+
+    if log_cb:
+        log_cb(f"开始识别（并发 {concurrency}），引擎：{_describe_active_engines(settings)}", "INFO")
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         futures = {}
@@ -132,10 +160,21 @@ def scan_tasks(
             t.elapsed = 0.0
             if task_updated_cb:
                 task_updated_cb(t)
+            if log_cb:
+                log_cb(f"开始识别：{t.src.name}", "INFO")
             t0 = time.time()
-            fut = pool.submit(scan_file, t.src, dict(settings))
+
+            def _pp(done, tot, lbl, tt=t, idx=task_index[id(t)]):
+                with plock:
+                    prog[idx] = max(prog[idx], (done / max(1, tot)) * 0.98)
+                report_overall(lbl)
+                if log_cb and tot > 1 and done > 0 and (done % 10 == 0 or done == tot):
+                    log_cb(f"  … {tt.src.name} 已完成 {done}/{tot} 页", "INFO")
+
+            fut = pool.submit(scan_file, t.src, dict(settings_run), _pp)
             futures[fut] = (t, t0)
 
+        done_count = 0
         for fut in as_completed(futures):
             t, t0 = futures[fut]
             try:
@@ -159,13 +198,17 @@ def scan_tasks(
                     log_cb(f"识别失败：{t.src.name} -> {exc}", "ERROR")
 
             t.elapsed = time.time() - t0
+            with plock:
+                prog[task_index[id(t)]] = 1.0
             done_count += 1
             if log_cb and t.status == "待复核":
                 log_cb(f"识别完成 | {t.src.name} | 命中 {t.hits} 处{f'，印章 {t.seals} 处' if t.seals else ''} | {t.elapsed:.2f}s", "INFO")
+            if log_cb and breaker.get("tripped") and not breaker.get("_notified"):
+                breaker["_notified"] = True
+                log_cb(f"AI 接口不可用，本批次后续任务已自动熔断并改用本地离线引擎完成脱敏（原因：{breaker.get('reason', '')}）", "WARN")
             if task_updated_cb:
                 task_updated_cb(t)
-            if progress_cb:
-                progress_cb(done_count / max(1, total) * 100, f"已识别 {done_count}/{total}（{t.src.name}）")
+            report_overall(f"已识别 {done_count}/{len(pending)}（{t.src.name}）")
 
     return tasks
 
@@ -268,24 +311,49 @@ def run_batch(
     log_cb=None,
     cancel_event=None,
 ) -> list[FileTask]:
-    """直接脱敏模式（供 CLI、一键模式和旧测试使用）：并发执行扫描+立即应用。"""
+    """直接脱敏模式（供 CLI、一键模式和测试使用）：开始即反馈状态，逐页更新进度。"""
     from .plan_engine import apply_file_plan, plan_stats, scan_file
 
     total = len(tasks)
+    if total == 0:
+        return tasks
     concurrency = max(1, min(4, int(settings.get("scan_concurrency", 2) or 2)))
     out_root = Path(settings["output_dir"]).expanduser()
     out_root.mkdir(parents=True, exist_ok=True)
 
-    import threading
+    settings_run = dict(settings)
+    breaker: dict = {}
+    settings_run["_ai_breaker_state"] = breaker
+
+    prog = [0.0] * total
     lock = threading.Lock()
     used_outputs: set[str] = set()
+
+    def _update_prog(idx: int, frac: float, label: str):
+        with lock:
+            prog[idx] = max(prog[idx], min(1.0, frac))
+            pct = sum(prog) / total * 100.0
+        if progress_cb:
+            progress_cb(min(99.5, pct), label)
 
     def work(idx: int, task: FileTask):
         t0 = time.time()
         task.status = "处理中"
+        task.error = ""
+        if file_done_cb:
+            file_done_cb(idx, task)
+        if log_cb:
+            log_cb(f"[{idx + 1}/{total}] 开始处理：{task.src.name}（引擎：{_describe_active_engines(settings)}）", "INFO")
+
+        def _scan_pp(done, tot, lbl):
+            _update_prog(idx, (done / max(1, tot)) * 0.85, lbl)
+            if log_cb and tot > 1 and done > 0 and (done % 10 == 0 or done == tot):
+                log_cb(f"  … {task.src.name} 已识别 {done}/{tot} 页", "INFO")
+
         try:
-            plan = scan_file(task.src, dict(settings))
+            plan = scan_file(task.src, dict(settings_run), page_progress_cb=_scan_pp)
             task.plan = plan
+            _update_prog(idx, 0.85, f"{task.src.name} 正在写出脱敏文件…")
             with lock:
                 cand = compute_output_path(task, settings)
                 n = 2
@@ -293,7 +361,11 @@ def run_batch(
                     cand = cand.with_name(f"{cand.stem}_{n}{cand.suffix}")
                     n += 1
                 used_outputs.add(str(cand.resolve()).lower())
-            st = apply_file_plan(task.src, cand, plan, settings, cancel_event=cancel_event)
+
+            def _apply_pp(done, tot):
+                _update_prog(idx, 0.85 + (done / max(1, tot)) * 0.15, f"{task.src.name} 写出进度 {done}/{tot} 页")
+
+            st = apply_file_plan(task.src, cand, plan, settings, cancel_event=cancel_event, page_cb=_apply_pp)
             task.hits = st["hits"]
             task.by_type = st["by_type"]
             task.seals = st["seals"]
@@ -305,11 +377,18 @@ def run_batch(
                     cand.unlink()
                 except OSError:
                     pass
+            for err in plan.get("errors", [])[:5]:
+                if log_cb:
+                    log_cb(f"{task.src.name} 提示：{err}", "WARN")
         except Exception as exc:
             task.elapsed = time.time() - t0
             task.status = "失败"
             task.error = str(exc)
+        _update_prog(idx, 1.0, f"{task.src.name} {task.status}")
         return idx, task
+
+    if log_cb:
+        log_cb(f"一键脱敏启动：共 {total} 个文件，并发 {concurrency} 线程", "INFO")
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         futs = [pool.submit(work, i, t) for i, t in enumerate(tasks)]
@@ -319,11 +398,14 @@ def run_batch(
             done += 1
             if log_cb:
                 lvl = "INFO" if task.status == "已完成" else "ERROR"
-                log_cb(f"{task.status} | {task.src.name} | 命中 {task.hits} 处 | {task.elapsed:.2f}s -> {task.out_path or task.error}", lvl)
+                log_cb(f"{task.status} | {task.src.name} | 脱敏 {task.hits} 处 | {task.elapsed:.2f}s -> {task.out_path or task.error}", lvl)
+            if log_cb and breaker.get("tripped") and not breaker.get("_notified"):
+                breaker["_notified"] = True
+                log_cb(f"AI 接口不可用，剩余文件已自动熔断改用本地离线引擎继续完成（原因：{breaker.get('reason', '')}）", "WARN")
             if file_done_cb:
                 file_done_cb(idx, task)
             if progress_cb:
-                progress_cb(done / max(1, total) * 100, f"已完成 {done}/{total}")
+                progress_cb(100.0 if done == total else (done / max(1, total)) * 100, f"已完成 {done}/{total}")
 
     if settings.get("write_report", True) and tasks:
         try:

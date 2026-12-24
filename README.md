@@ -2,11 +2,13 @@
 
 > ## 直接下载绿色免安装版（含 `小海脱敏助手.exe`，无需 Python 环境）
 >
-> **[点击下载：XiaoHaiRedact_Portable_v1.1.0_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.1.0/XiaoHaiRedact_Portable_v1.1.0_win64.zip)**（约 171 MB；GitHub 会自动去除附件名中的汉字，因此外层压缩包用英文名，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
+> **[点击下载：XiaoHaiRedact_Portable_v1.1.1_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.1.1/XiaoHaiRedact_Portable_v1.1.1_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
 >
 > - **请勿**点击仓库页右侧 `Code → Download ZIP`，也**不要**下载 Releases 页底部的 `Source code (zip)`——那些是**源代码包**，不含 exe。
 > - 解压后打开 `小海脱敏助手` 文件夹，第一层即可看到 **`小海脱敏助手.exe`**，双击运行（exe 需与同目录 `_internal` 放在一起）。
 > - 所有 Releases 见 [发布页](https://github.com/edogawa803/RedactKit/releases)。
+
+> **v1.1.1 修复说明**：修复了 v1.1.0 点击“开始批量脱敏”“测试 AI 连接”时因内部属性名笔误导致静默报错无反应的问题；同时更新了各平台现行模型默认值（DeepSeek 官方已于 2026-07 停用 `deepseek-chat`，现用 `deepseek-flash`；Kimi K2 系列即将下线，默认用 `kimi-k3`），新增批次级 AI 故障熔断与逐页实时进度显示。
 
 本软件基于 **[DataInfra-RedactionEverything](https://github.com/ttttccxxui/DataInfra-RedactionEverything)** 的 Schema 标签体系与替换策略设计，采用 **PySide6** 构建 **Kimi Code 风格深色界面**，打包为 **Windows 绿色免安装程序**（不写注册表、配置随目录携带、原始文件只读不改）。
 
@@ -62,12 +64,21 @@
 
 在「引擎与模型」页顶部配置，采用 **OpenAI 兼容协议**（`POST {base_url}/chat/completions`）：
 
-| 服务商预设 | 默认 Base URL | 说明 |
-|---|---|---|
-| Kimi（Moonshot） | `https://api.moonshot.cn/v1` | 文本 NER 可直接选模型；视觉定位请通过「拉取模型列表」选择支持图像输入的模型 |
-| DeepSeek | `https://api.deepseek.com` | 官方对话模型适合文本语义 NER；视觉定位需另选支持图像的视觉模型 |
-| OpenAI GPT | `https://api.openai.com/v1` | GPT-4o 系列同时支持文本与图像 |
-| 自定义 OpenAI 兼容 | `http://127.0.0.1:11434/v1` | 可接 Ollama、内网 vLLM、本地中转网关；本机免 Key 服务 Key 可留空 |
+| 服务商预设 | 默认 Base URL | 默认文本模型 | 默认视觉模型 | 说明 |
+|---|---|---|---|---|
+| Kimi（Moonshot） | `https://api.moonshot.cn/v1` | `kimi-k3` | `kimi-k3` | 按官方规范不传 temperature、自动使用 `reasoning_effort="low"` |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-flash` | `deepseek-flash` | 官方现行主力模型，支持图像与 JSON；文本识别自动传 `thinking={"type":"disabled"}` 关闭思考加速（旧配置 `deepseek-chat` 自动迁移） |
+| OpenAI GPT | `https://api.openai.com/v1` | `gpt-4o-mini` | `gpt-4o-mini` | 同时支持文本与图像；下拉框内也可切换其他可用模型 |
+| 自定义 OpenAI 兼容 | `http://127.0.0.1:11434/v1` | `qwen2.5:7b` | `qwen2.5vl:7b` | 可接 Ollama、内网 vLLM 等，Key 可留空 |
+
+**如何确认自己是否已接入 AI：**
+- 引擎页 AI 卡片顶部有**大号常驻状态横幅**：未启用（灰）、待验证（黄）、正在检测（蓝）、**已接入并验证连通（绿，显示具体文本与视觉模型）**、连接失败（红，显示具体原因如 401 Key 无效 / 404 模型名错误）。
+- 勾选 AI 开关、修改配置或点「保存引擎设置并检测」都会**自动后台检测**；软件启动后若 AI 已开启也会自动重测一次。`测试文本模型` 与 `测试视觉模型` 可分别验证两个模型（视觉测试会真实发一张测试图确认对方支持图片输入）。
+- 批量脱敏主页顶部有**常驻识别模式横幅**，左下角也有状态卡，直接显示当前是“本地离线”还是“本地 + AI 文本/视觉”以及是否已验证连通。
+
+**稳定性兜底：**
+- 连接建立超时单独限制 10 秒；4xx 配置/鉴权错误或连续超时达到阈值会触发**批次级熔断**：后续文件不再反复重试卡死，直接用本地规则引擎把任务正常跑完，并在日志里写明熔断原因。
+- 第一次弹出的云端外传确认窗强制置顶显示，勾选同意后永久记住不再弹窗；也可以随时勾选「我知晓并同意…」免确认；若临时不想用云端，确认窗还提供「本次仅用本地引擎继续」按钮。
 
 功能与机制：
 
