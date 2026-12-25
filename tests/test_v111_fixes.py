@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import os
 import sys
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["XIAOHAI_NO_CRED_STORE"] = "1"
 import threading
 import time
 import unittest

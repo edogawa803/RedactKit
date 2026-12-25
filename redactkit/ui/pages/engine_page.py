@@ -20,6 +20,7 @@ class EnginePage(QWidget):
     has_test_result = Signal(bool, str)
     ai_async_result = Signal(str, bool, object)
     ai_verified_changed = Signal(bool, str, str)
+    auto_selected_result = Signal(bool, str, str, str)
 
     def __init__(self, main_window):
         super().__init__(main_window)
@@ -27,6 +28,8 @@ class EnginePage(QWidget):
         self._loading_key = False
         self.has_test_result.connect(self._on_has_result)
         self.ai_async_result.connect(self._on_ai_async_result)
+        self.auto_selected_result.connect(self._on_auto_selected)
+        self._connect_flow_active = False
         self._last_test_sig = ""
         self._test_gen = 0
         self._build_ui()
@@ -119,15 +122,12 @@ class EnginePage(QWidget):
         self.ai_show_key.setObjectName("ghostBtn")
         self.ai_show_key.setCheckable(True)
         self.ai_show_key.toggled.connect(lambda on: self.ai_api_key.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
-        self.ai_open_key_page = QPushButton("获取 Key 页面")
+        self.ai_open_key_page = QPushButton("申请 Key")
         self.ai_open_key_page.setObjectName("ghostBtn")
         self.ai_open_key_page.clicked.connect(self._open_key_page)
-        self.ai_save_key = QPushButton("保存 Key")
-        self.ai_save_key.clicked.connect(self._save_key_only)
         key_row.addWidget(self.ai_api_key, 1)
         key_row.addWidget(self.ai_show_key)
         key_row.addWidget(self.ai_open_key_page)
-        key_row.addWidget(self.ai_save_key)
         l_ai.addLayout(key_row)
 
         key_note = QLabel("Key 保存在 Windows 凭据管理器，不写入 config\\settings.json，也不会被上传到代码仓库。修改 URL / Key / 模型后状态会自动变为“待验证”，请重新测试或保存。")
@@ -175,7 +175,7 @@ class EnginePage(QWidget):
         step3_lbl = QLabel("第 3 步 ·")
         step3_lbl.setStyleSheet(f"color: {ACCENT}; font-weight: 700;")
         step3_row.addWidget(step3_lbl)
-        self.btn_connect_ai = QPushButton("一键接入 AI（自动开启识别并测试）")
+        self.btn_connect_ai = QPushButton("一键接入 AI（自动选最快模型）")
         self.btn_connect_ai.setObjectName("primaryBtn")
         self.btn_connect_ai.setMinimumHeight(44)
         self.btn_connect_ai.setStyleSheet("font-size: 14px; font-weight: 700; padding: 10px 24px;")
@@ -190,7 +190,7 @@ class EnginePage(QWidget):
         step3_row.addStretch(1)
         l_ai.addLayout(step3_row)
 
-        step3_note = QLabel("点击「一键接入 AI」会自动保存 Key、开启 AI 文本语义识别（本地规则同时开启作为兜底）、记住云端使用授权并立即测试连接。")
+        step3_note = QLabel("点「一键接入 AI」后软件自动读取你的 Key 能用的模型并挑选最快的，自动测试连接并开启 AI 文本脱敏（本地规则辅助兜底）。")
         step3_note.setObjectName("mutedLabel")
         step3_note.setWordWrap(True)
         step3_note.setStyleSheet("font-size: 11px; color: #8A95AC;")
@@ -578,6 +578,8 @@ class EnginePage(QWidget):
         elif op == "test":
             self.btn_test_ai.setDisabled(False)
             self.btn_test_vision.setDisabled(False)
+            self.btn_connect_ai.setDisabled(False)
+            self.btn_connect_ai.setText("一键接入 AI（自动选最快模型）")
             gen, sig, msg, target_kind = payload
             if gen != self._test_gen:
                 return  # 旧请求结果忽略
@@ -585,8 +587,13 @@ class EnginePage(QWidget):
             self.ai_status.setStyleSheet(f"color: {SUCCESS if ok else DANGER}; font-size: 12px;")
 
             pname = AI_PROVIDERS.get(self.ai_provider.currentData(), {}).get("name", self.ai_provider.currentData())
+            from_connect = bool(self._connect_flow_active)
+            self._connect_flow_active = False
             if ok:
-                self.set_link_banner("ok", f"● AI 已接入并验证连通！服务商：{pname}\n文本模型：{self.ai_model.currentText()}　｜　视觉模型：{self.ai_vision_model.currentText() or self.ai_model.currentText()}\n详情：{msg}")
+                if from_connect:
+                    self.set_link_banner("ok", f"✔ AI 已接入成功，已开启智能法律脱敏！\n自动为你选定的最快模型：{self.ai_model.currentText()}（本地规则与高速正则同步辅助识别）\n详情：{msg}\n即将自动返回「批量脱敏」页，直接拖入文件即可开始…")
+                else:
+                    self.set_link_banner("ok", f"● AI 已接入并验证连通！服务商：{pname}\n文本模型：{self.ai_model.currentText()}　｜　视觉模型：{self.ai_vision_model.currentText() or self.ai_model.currentText()}\n详情：{msg}")
                 self.mw.settings["ai_verified"] = True
                 self.mw.settings["ai_verified_sig"] = self.current_signature()
                 self.mw.settings["ai_verified_note"] = msg
@@ -599,6 +606,8 @@ class EnginePage(QWidget):
             if hasattr(self.mw, "refresh_ai_status"):
                 self.mw.refresh_ai_status()
             self.ai_verified_changed.emit(ok, msg, self.current_signature())
+            if ok and from_connect:
+                QTimer.singleShot(1100, lambda: self.mw.switch_page(0))
 
     def _build_friendly_error(self, msg: str, pname: str) -> str:
         m = msg or ""
@@ -648,25 +657,67 @@ class EnginePage(QWidget):
         self.mw.log(f"HaS 连接测试：{msg}", "INFO" if ok else "WARN")
 
     def _connect_ai(self):
-        """一键接入：保存 Key 与模型配置 -> 开启 AI 文本识别 -> 记住授权 -> 自动测试并更新状态横幅。"""
+        """一键接入：后台自动读取该 Key 可用模型列表 -> 自动挑选最快模型 -> 保存并测试文本连接。"""
         try:
-            self.chk_use_ai_text.setChecked(True)
-            self.chk_rules.setChecked(True)
-            s = self.mw.settings
-            self.save_to_settings(s)
-            s["ai_privacy_consent"] = True
-            self.chk_ai_consent.setChecked(True)
-            self.mw.save_settings()
-            if hasattr(self.mw, "refresh_ai_status"):
-                self.mw.refresh_ai_status()
-            self.mw.log(
-                f"一键接入 AI：{self.ai_provider.currentText()} | 文本模型 {s.get('ai_model')} | 已开启 AI 文本识别（本地规则兜底同时开启）",
-                "INFO",
-            )
-            self._test_ai(target="auto")
+            pid = self.ai_provider.currentData() or "custom"
+            base = self.ai_base_url.text().strip()
+            key = clean_api_key(self.ai_api_key.text())
+            if not base:
+                self.set_link_banner("warn", "请先填写 Base URL（选择服务商会自动填好）。")
+                return
+            proxy = self.chk_ai_use_proxy.isChecked()
+            self.save_api_key_current()
+            self.btn_connect_ai.setDisabled(True)
+            self.btn_connect_ai.setText("正在自动选模型并接入…")
+            self._connect_flow_active = True
+            self.set_link_banner("run", "● 正在读取你这个 Key 实际可用的模型列表，并自动挑选最快非推理模型…")
+            self.mw.log(f"开始一键接入 AI（{self.ai_provider.currentText()}）：自动匹配模型与连接测试")
+
+            def _worker():
+                try:
+                    client = AIClient(base, key, timeout=25, use_proxy=proxy)
+                    tm, vm, info = client.auto_select_models(pid)
+                    self.auto_selected_result.emit(True, tm, vm, info)
+                except Exception as exc:
+                    self.auto_selected_result.emit(False, "", "", str(exc))
+
+            threading.Thread(target=_worker, daemon=True).start()
         except Exception as exc:
-            self.mw.log(f"一键接入 AI 异常：{exc}", "ERROR")
-            self.set_link_banner("err", f"✕ 接入过程出现异常：{exc}\n（已保留本地离线引擎，不影响本地脱敏使用）")
+            self.btn_connect_ai.setDisabled(False)
+            self.btn_connect_ai.setText("一键接入 AI（自动选最快模型）")
+            self._connect_flow_active = False
+            self.set_link_banner("err", f"✕ 接入过程异常：{exc}")
+
+    def _on_auto_selected(self, ok: bool, text_model: str, vision_model: str, info: str):
+        if not ok:
+            self.btn_connect_ai.setDisabled(False)
+            self.btn_connect_ai.setText("一键接入 AI（自动选最快模型）")
+            self._connect_flow_active = False
+            self.set_link_banner("err", self._build_friendly_error(info, self.ai_provider.currentText()))
+            return
+
+        self.ai_model.blockSignals(True)
+        self.ai_vision_model.blockSignals(True)
+        if self.ai_model.findText(text_model) < 0:
+            self.ai_model.addItem(text_model)
+        self.ai_model.setCurrentText(text_model)
+        if self.ai_vision_model.findText(vision_model) < 0:
+            self.ai_vision_model.addItem(vision_model)
+        self.ai_vision_model.setCurrentText(vision_model)
+        self.ai_model.blockSignals(False)
+        self.ai_vision_model.blockSignals(False)
+        self.mw.log(f"自动选模完成：文本={text_model}，视觉={vision_model}（{info}）")
+
+        self.chk_use_ai_text.setChecked(True)
+        self.chk_rules.setChecked(True)
+        s = self.mw.settings
+        self.save_to_settings(s)
+        s["ai_privacy_consent"] = True
+        self.chk_ai_consent.setChecked(True)
+        self.mw.save_settings()
+        self.mw.refresh_ai_status()
+        self.set_link_banner("run", f"● 已为你选定最快模型 {text_model}，正在发送测试请求确认连通…")
+        self._test_ai(target="text")
 
     def _use_local_only(self):
         self.chk_use_ai_text.setChecked(False)

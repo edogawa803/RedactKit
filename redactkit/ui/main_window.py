@@ -95,9 +95,10 @@ class MainWindow(QMainWindow):
         brand_row.setContentsMargins(16, 0, 12, 18)
         brand_row.setSpacing(10)
         logo = QLabel()
-        pix_path = icon_path()
-        if pix_path.exists():
-            logo.setPixmap(QPixmap(str(pix_path)).scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        haili_path = icon_path().parent / "haili_mark.png"
+        logo_path = haili_path if haili_path.exists() else icon_path()
+        if logo_path.exists():
+            logo.setPixmap(QPixmap(str(logo_path)).scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         name_col = QVBoxLayout()
         name_col.setSpacing(0)
         bn = QLabel("小海脱敏助手")

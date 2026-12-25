@@ -2,12 +2,18 @@
 
 > ## 直接下载绿色免安装版（含 `小海脱敏助手.exe`，无需 Python 环境）
 >
-> **[点击下载：XiaoHaiRedact_Portable_v1.3.0_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.3.0/XiaoHaiRedact_Portable_v1.3.0_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
+> **[点击下载：XiaoHaiRedact_Portable_v1.3.1_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.3.1/XiaoHaiRedact_Portable_v1.3.1_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
 >
 > - **请勿**点击仓库页右侧 `Code → Download ZIP`，也**不要**下载 Releases 页底部的 `Source code (zip)`——那些是**源代码包**，不含 exe。
 > - 解压后打开 `小海脱敏助手` 文件夹，第一层即可看到 **`小海脱敏助手.exe`**，双击运行（exe 需与同目录 `_internal` 放在一起）。
 > - 所有 Releases 见 [发布页](https://github.com/edogawa803/RedactKit/releases)。
 
+> **v1.3.1 自动选模接入与海力律所 Logo 版**：
+> - **Logo 更换为海力律师事务所图标**（窗口、任务栏、exe 图标与侧边栏标识统一替换；Logo 商标权归海力律所所有，不纳入 MIT 代码许可范围）。
+> - **一键接入彻底简化（不再硬编码模型名）**：针对部分新账号对旧模型（如 `moonshot-v1-8k`）无权限导致 `404 Not found the model ... or Permission denied` 的问题，现在点击「一键接入 AI」会**自动调用 `/models` 读取你的 Key 真实有权限的模型列表并自动挑选最快非推理模型**（如实测 Kimi 新账号下 `kimi-k2.6` 关闭思考后约 1.5 秒/批、支持图片；接口不开放列表时自动探测候选模型兜底）。
+> - **修正 `kimi-k2.6` 参数导致慢的问题**：K2.6 需传 `thinking: {"type":"disabled"}` 才能真正关闭思考（误传 `reasoning_effort` 会让思考保持开启，实测耗时从约 13s 降到约 **1.5~1.9s/批**）。
+> - **文本优先、视觉默认关闭**：默认只开启并测试 AI 文本语义识别（视觉识别默认使用本地离线印章/人脸/二维码检测，避免视觉 API 慢或模型不支持拖累整体接入）；接入成功后自动跳回「批量脱敏」页。
+>
 > **v1.3.0 法律工作优化与 AI 极速版**：
 > - **默认法律工作模式**：默认预设改为「法律诉讼」，聚焦当事人姓名（含复姓）、证件、电话、住址、银行账号/开户行、机构全称、统一社会信用代码、案号、合同编号、标的金额等核心隐私；去除泛合同日期黑框误伤（仅抓“出生日期”标签引导的生日）；AI 提示词内置法律边界，防止框掉法条名、法条编号、司法机关名称和法律职务词。
 > - **默认黑框覆盖**：PDF（文本页与扫描件）和图片默认用**纯黑实心框体**涂抹；Word/TXT 等文本用连续黑方块 `███` 覆盖。下拉框可随时切回标签编号 `[姓名一]`。

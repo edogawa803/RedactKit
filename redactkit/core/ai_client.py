@@ -10,16 +10,17 @@ import cv2
 import requests
 
 _MEM_KEY_CACHE: dict[str, str] = {}
+_SANDBOX_STORE: dict[str, str] = {}
 
 AI_PROVIDERS = {
     "kimi": {
         "name": "Kimi（Moonshot 月之暗面）",
         "base_url": "https://api.moonshot.cn/v1",
-        "default_model": "moonshot-v1-8k",
-        "default_vision": "moonshot-v1-8k-vision-preview",
-        "text_models": ["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k3", "kimi-k3.1-pro-highspeed"],
-        "vision_models": ["moonshot-v1-8k-vision-preview", "moonshot-v1-32k-vision-preview", "kimi-k3"],
-        "hint": "极速优先：默认选非推理快模型 moonshot-v1-8k（秒级返回，适合批量脱敏；8K 窗口对应自动小分块）。追求更高语义理解可手选 kimi-k3（推理型，会慢数倍）。粘贴 Key 后点「一键接入 AI」。",
+        "default_model": "kimi-k2.6",
+        "default_vision": "kimi-k2.6",
+        "text_models": ["kimi-k2.6", "kimi-k3.1-pro-highspeed", "kimi-k3"],
+        "vision_models": ["kimi-k2.6", "kimi-k3"],
+        "hint": "无需手填模型名：粘贴 Key 后点「一键接入 AI」，软件会自动读取你 Key 实际有权限的模型列表，并优先挑选最快的非推理模型（如 kimi-k2.6，关闭思考实测约 1.5 秒/批）。",
         "key_page": "https://platform.moonshot.cn/console/api-keys",
     },
     "deepseek": {
@@ -98,9 +99,21 @@ def key_diagnosis(key: str, base_url: str) -> str:
     return "\n".join(tips)
 
 
+def _no_cred_store() -> bool:
+    import os
+    return os.environ.get("XIAOHAI_NO_CRED_STORE", "") == "1"
+
+
 def save_api_key(provider_id: str, api_key: str) -> bool:
     """将 API Key 写入 Windows 凭据管理器（str 传入，pywin32 内部转 UTF-16LE）；失败也不抛异常阻塞程序。"""
     pid = provider_id or "custom"
+    if _no_cred_store():
+        key = clean_api_key(api_key)
+        if key:
+            _SANDBOX_STORE[pid] = key
+        else:
+            _SANDBOX_STORE.pop(pid, None)
+        return True
     key = clean_api_key(api_key)
     if key:
         _MEM_KEY_CACHE[pid] = key
@@ -133,6 +146,8 @@ def save_api_key(provider_id: str, api_key: str) -> bool:
 
 def load_api_key(provider_id: str) -> str:
     pid = provider_id or "custom"
+    if _no_cred_store():
+        return _SANDBOX_STORE.get(pid, "")
     if pid in _MEM_KEY_CACHE:
         return _MEM_KEY_CACHE[pid]
     try:
@@ -315,6 +330,115 @@ class AIClient:
         self._st["tripped"] = True
         self._st["reason"] = reason
 
+    def auto_select_models(self, provider_id: str = "custom") -> tuple[str, str, str]:
+        """自动读取该 Key 有权限的真实模型列表并挑选最快可用模型；/models 不可用时自动探测候选模型。"""
+        ok, ids, _ = self.list_models()
+        pid = provider_id or "custom"
+
+        def pick_from_list(model_ids: list[str]) -> tuple[str, str, str]:
+            low_map = {m.lower(): m for m in model_ids}
+
+            def find_exact_or_prefix(cands):
+                for c in cands:
+                    if c.lower() in low_map:
+                        return low_map[c.lower()]
+                for c in cands:
+                    for m in model_ids:
+                        ml = m.lower()
+                        if ml.startswith(c.lower()) and "-code" not in ml:
+                            return m
+                return None
+
+            if pid == "kimi" or "moonshot" in self.base_url.lower():
+                text_p = pick_from_list_for_kimi(model_ids)
+                vis_p = pick_from_list_for_kimi_vision(model_ids) or text_p
+                return text_p, vis_p, f"已从你账号可用的 {len(model_ids)} 个模型中自动选定最快模型"
+            if pid == "deepseek" or "deepseek" in self.base_url.lower():
+                t = find_exact_or_prefix(["deepseek-flash", "deepseek-v4-flash"]) or next(
+                    (m for m in model_ids if "flash" in m.lower() or "mini" in m.lower()), None
+                ) or next((m for m in model_ids if "pro" not in m.lower() and "reasoner" not in m.lower()), model_ids[0])
+                v = find_exact_or_prefix(["deepseek-flash", "deepseek-v4-flash"]) or t
+                return t, v, f"已自动匹配 DeepSeek 极速模型"
+            if pid == "openai" or "openai" in self.base_url.lower():
+                t = find_exact_or_prefix(["gpt-4o-mini", "gpt-4.1-mini", "gpt-5-mini"]) or next(
+                    (m for m in model_ids if "mini" in m.lower() and "audio" not in m.lower() and "tts" not in m.lower()), None
+                ) or next((m for m in model_ids if not any(k in m.lower() for k in ("pro", "o1", "o3"))), model_ids[0])
+                v = find_exact_or_prefix(["gpt-4o-mini", "gpt-4o"]) or t
+                return t, v, f"已自动匹配 GPT 非推理快模型"
+
+            # 自定义/中转网关通用优先级：flash > mini > 非 code/非推理快模型
+            t = (
+                find_exact_or_prefix(["deepseek-flash", "gpt-4o-mini", "qwen-flash"])
+                or next((m for m in model_ids if "flash" in m.lower()), None)
+                or next((m for m in model_ids if "mini" in m.lower() and "audio" not in m.lower()), None)
+                or next((m for m in model_ids if not any(k in m.lower() for k in ("-code", "reasoner", "-pro", "thinking"))), None)
+                or model_ids[0]
+            )
+            v = next((m for m in model_ids if "vision" in m.lower() or "vl" in m.lower()), None) or t
+            return t, v, "已从中转接口可用模型列表自动挑选最快模型"
+
+        def pick_from_list_for_kimi(model_ids: list[str]):
+            # 实测：kimi-k2.6 关闭 thinking 后 1.5s 出 JSON；moonshot-v1-8k（若账号开放）也是非推理快模型
+            for exact in ("kimi-k2.6", "moonshot-v1-8k"):
+                for m in model_ids:
+                    if m.lower() == exact:
+                        return m
+            for m in model_ids:
+                ml = m.lower()
+                if "k2.6" in ml and "code" not in ml:
+                    return m
+            for m in model_ids:
+                if "highspeed" in m.lower() or "flash" in m.lower():
+                    return m
+            for m in model_ids:
+                if "code" not in m.lower() and ("k3" in m.lower() or "moonshot" in m.lower()):
+                    return m
+            return model_ids[0]
+
+        def pick_from_list_for_kimi_vision(model_ids: list[str]):
+            # kimi-k2.6 实测支持图像且最快（约 0.8s）；若不在列表则找 vision 字样，再退回 kimi-k3
+            for m in model_ids:
+                if m.lower() == "kimi-k2.6":
+                    return m
+            for m in model_ids:
+                if "vision" in m.lower():
+                    return m
+            for m in model_ids:
+                if m.lower() == "kimi-k3":
+                    return m
+            return None
+
+        if ok and ids:
+            return pick_from_list(ids)
+
+        # /models 接口被网关禁用时，按候选优先级逐个极小探测直到有一个可用
+        if pid == "kimi" or "moonshot" in self.base_url.lower():
+            cands = ["kimi-k2.6", "kimi-k3.1-pro-highspeed", "kimi-k3", "moonshot-v1-8k"]
+            vcands = ["kimi-k2.6", "kimi-k3"]
+        elif pid == "deepseek" or "deepseek" in self.base_url.lower():
+            cands = ["deepseek-flash"]
+            vcands = ["deepseek-flash"]
+        elif pid == "openai" or "openai" in self.base_url.lower():
+            cands = ["gpt-4o-mini", "gpt-4o"]
+            vcands = ["gpt-4o-mini"]
+        else:
+            cands = ([self.model] if self.model else []) + ["kimi-k2.6", "deepseek-flash", "gpt-4o-mini", "qwen2.5:7b", "moonshot-v1-8k", "kimi-k3"]
+            vcands = cands
+
+        picked_text = None
+        for m in cands:
+            if not m:
+                continue
+            probe = AIClient(self.base_url, self.api_key, model=m, timeout=20, max_retries=1, use_proxy=self.session.trust_env)
+            ok_p, _ = probe.test_connection(m)
+            if ok_p:
+                picked_text = m
+                break
+        if picked_text:
+            v = picked_text if picked_text in vcands else vcands[0]
+            return picked_text, v, "自动探测选定可用模型（接口未开放模型列表）"
+        raise RuntimeError("未能从模型列表或候选模型中接入成功，请检查 API Key 与 Base URL 是否对应")
+
     def list_models(self) -> tuple[bool, list[str], str]:
         if not self.base_url:
             return False, [], "请先填写接口地址 Base URL"
@@ -329,16 +453,16 @@ class AIClient:
             return False, [], f"连接失败：{exc}"
 
     def _apply_provider_extras(self, payload: dict) -> None:
-        """按平台官方参数规范做适配：不强制传 temperature（Kimi K3 固定 1.0 会拒绝 0.0）。"""
+        """按平台官方参数规范适配思考开关：非推理极速模式，不传 temperature 防 400。"""
         url = self.base_url.lower()
         model = str(payload.get("model", "")).lower()
         if "deepseek" in url or model.startswith("deepseek"):
-            # 官方 OpenAI 格式关闭思考参数，避免默认 thinking=high 拖慢并消耗 JSON 输出预算
             payload["thinking"] = {"type": "disabled"}
-        elif "moonshot" in url or "kimi" in url or model.startswith("kimi"):
-            if "kimi" in model:
-                payload["reasoning_effort"] = "low"
-            # 老 moonshot-v1 系列不支持 reasoning_effort 时由 400 回退自动剥除
+        elif model.startswith("kimi-k2") or model.startswith("moonshot"):
+            # Kimi K2.6 等模型使用 thinking 参数控制思考（实测关闭后约 1.5s 出 JSON；传 reasoning_effort 不会关思考）
+            payload["thinking"] = {"type": "disabled"}
+        elif model.startswith("kimi-k3") or "kimi" in model:
+            payload["reasoning_effort"] = "low"
 
     def chat(self, messages: list[dict], model: str | None = None, max_tokens: int = 2048, json_mode: bool = True, ignore_trip: bool = False) -> str:
         if self._st.get("tripped") and not ignore_trip:

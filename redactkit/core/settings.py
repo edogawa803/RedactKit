@@ -103,11 +103,11 @@ def _migrate_old_ai_settings(cfg: dict) -> None:
         if vm in ("", "deepseek-chat", "deepseek-reasoner"):
             cfg["ai_vision_model"] = "deepseek-flash"
     elif "moonshot" in url or "kimi" in url:
-        # 优先采用极速非推理模型，而非带重推理的旗舰模型
-        if m in ("", "kimi-k3", "kimi-k3.1-pro", "kimi-k2.5", "kimi-k2.6") or m.startswith("kimi-k2"):
-            cfg["ai_model"] = info.get("default_model", "moonshot-v1-8k")
-        if vm in ("", "kimi-k3", "kimi-k3.1-pro") or vm.startswith("kimi-k2"):
-            cfg["ai_vision_model"] = info.get("default_vision", "moonshot-v1-8k-vision-preview")
+        # 优先采用 kimi-k2.6 非推理极速模型（默认不会向不支持它的 Key 硬塞 moonshot-v1 旧模型，点一键接入还会实时按列表再选）
+        if m in ("", "moonshot-v1-8k", "moonshot-v1-auto", "kimi-k2.5"):
+            cfg["ai_model"] = info.get("default_model", "kimi-k2.6")
+        if vm in ("", "moonshot-v1-8k-vision-preview", "moonshot-v1-32k-vision-preview"):
+            cfg["ai_vision_model"] = info.get("default_vision", "kimi-k2.6")
     elif "openai" in url:
         if m == "":
             cfg["ai_model"] = info.get("default_model", "gpt-4o-mini")
