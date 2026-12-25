@@ -211,7 +211,7 @@ class FixTests(unittest.TestCase):
             win = None
             try:
                 win = MainWindow(enable_startup_prompt=False)
-                win.redact_page.workflow_combo.setCurrentIndex(1)  # 一键直接脱敏 direct
+                win.redact_page.workflow_combo.setCurrentIndex(win.redact_page.workflow_combo.findData("direct"))
                 win.redact_page.output_edit.setText(str(out_dir))
                 win.settings["use_ai_text"] = True
                 win.settings["ai_base_url"] = "https://api.moonshot.cn/v1"  # 公网地址

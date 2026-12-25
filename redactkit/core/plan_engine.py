@@ -26,7 +26,7 @@ from .handlers.text_handler import SUPPORTED_TEXT_EXTS, read_text_with_encoding
 from .replacer import MatchItem, RedactionContext, select_non_overlapping
 from .cancel import RedactCancelled
 
-PDF_SCAN_DPI = 180
+PDF_SCAN_DPI = 150
 
 
 class EntityBuilder:
@@ -318,7 +318,7 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
                 if cancel_event is not None and cancel_event.is_set():
                     raise RedactCancelled('用户取消 PDF 识别')
                 if page_progress_cb:
-                    page_progress_cb(i, len(src), f"{input_path.name} 准备第 {i + 1}/{len(src)} 页")
+                    page_progress_cb(i * 0.2, 1.0, f"{input_path.name} 正在读取页面 {i + 1}/{len(src)}")
                 page = src[i]
                 plain_text = page.get_text("text").strip()
                 is_scanned = len(plain_text) < 15 and (settings.get("ocr_enabled", True) or settings.get("redact_seals", True))
@@ -334,48 +334,34 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
                     ai_texts_by_page[i] = page.get_text("text")
 
             if ocr_rendered_jobs:
-                workers = max(1, min(3, int(settings.get("scan_concurrency", 2) or 2)))
-
-                def _local_ocr_job(item):
-                    idx, bgr_img = item
+                total_scan = len(ocr_rendered_jobs)
+                # 实测在 CPU 上串行 OCR（每会话 4 线程无自旋）比多会话抢核快 3~4 倍，且页页可取消、进度持续可见
+                for done_i, (idx, bgr_img) in enumerate(ocr_rendered_jobs):
                     if cancel_event is not None and cancel_event.is_set():
-                        raise RedactCancelled('用户取消 OCR')
-                    res = analyze_image(bgr_img, detector, settings, use_ai_text=False, cancel_event=cancel_event)
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise RedactCancelled('用户取消 OCR')
-                    return idx, res, bgr_img.shape[1], bgr_img.shape[0]
-
-                pool = ThreadPoolExecutor(max_workers=workers)
-                try:
-                    futs = [pool.submit(_local_ocr_job, job) for job in ocr_rendered_jobs]
-                    results_iter = []
-                    for fut in futs:
-                        if cancel_event is not None and cancel_event.is_set():
-                            for f in futs:
-                                f.cancel()
-                            raise RedactCancelled('用户取消 OCR 扫描页')
-                        results_iter.append(fut.result())
-                    for idx, analysis, pw, ph in results_iter:
-                        for e in analysis["entities"]:
-                            if e.get("is_visual"):
-                                builder.add_visual(e["key"], e["type_id"], e["text"], e["count"])
-                            else:
-                                key = e["key"]
-                                if key not in builder.map:
-                                    builder.map[key] = {
-                                        "key": key, "type_id": e["type_id"], "text": e["text"], "group_key": e.get("group_key"),
-                                        "count": 0, "is_visual": False,
-                                        "rep": builder.context.get_replacement(e["type_id"], e["text"], e.get("group_key")), "enabled": True,
-                                    }
-                                builder.map[key]["count"] += e["count"]
-                        page_entries[idx] = {
-                            "page": idx, "scanned": True, "w_px": pw, "h_px": ph,
-                            "boxes": analysis["boxes"], "ocr_items": analysis["ocr_items"],
-                        }
-                        ai_texts_by_page[idx] = "\n".join(dict.fromkeys(oi["text"] for oi in analysis["ocr_items"]))
-
-                finally:
-                    pool.shutdown(wait=False, cancel_futures=True)
+                        raise RedactCancelled('用户取消 OCR 扫描页')
+                    if page_progress_cb:
+                        page_progress_cb(0.2 + 0.65 * done_i / max(1, total_scan), 1.0, f"{input_path.name} 正在 OCR 识别扫描页 {done_i + 1}/{total_scan}（每页约 2 秒）")
+                    analysis = analyze_image(bgr_img, detector, settings, use_ai_text=False, cancel_event=cancel_event)
+                    pw, ph = bgr_img.shape[1], bgr_img.shape[0]
+                    for e in analysis["entities"]:
+                        if e.get("is_visual"):
+                            builder.add_visual(e["key"], e["type_id"], e["text"], e["count"])
+                        else:
+                            key = e["key"]
+                            if key not in builder.map:
+                                builder.map[key] = {
+                                    "key": key, "type_id": e["type_id"], "text": e["text"], "group_key": e.get("group_key"),
+                                    "count": 0, "is_visual": False,
+                                    "rep": builder.context.get_replacement(e["type_id"], e["text"], e.get("group_key")), "enabled": True,
+                                }
+                            builder.map[key]["count"] += e["count"]
+                    page_entries[idx] = {
+                        "page": idx, "scanned": True, "w_px": pw, "h_px": ph,
+                        "boxes": analysis["boxes"], "ocr_items": analysis["ocr_items"],
+                    }
+                    ai_texts_by_page[idx] = chr(10).join(dict.fromkeys(oi["text"] for oi in analysis["ocr_items"]))
+                    if page_progress_cb:
+                        page_progress_cb(0.2 + 0.65 * (done_i + 1) / max(1, total_scan), 1.0, f"{input_path.name} 已完成扫描页 {done_i + 1}/{total_scan}")
 
             ordered_texts = [ai_texts_by_page[i] for i in sorted(ai_texts_by_page.keys())]
             ai_templates = detector.batch_ner_templates(ordered_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []

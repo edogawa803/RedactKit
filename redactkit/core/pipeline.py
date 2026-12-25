@@ -345,7 +345,15 @@ def run_batch(
     settings_run["_log_cb"] = log_cb
 
     lock = _th.Lock()
+    prog = [0.0] * total
     used_outputs: set[str] = set()
+
+    def _update_prog_direct(i: int, fval: float, lbl: str):
+        with lock:
+            prog[i] = max(prog[i], min(1.0, fval))
+            pct = (sum(prog) / total) * 100.0
+        if progress_cb:
+            progress_cb(min(99.0, pct), lbl)
 
     def work(idx: int, task: FileTask):
         if cancel_event.is_set():
@@ -362,18 +370,21 @@ def run_batch(
         def _scan_pp(done, tot, lbl):
             if cancel_event.is_set():
                 raise RedactCancelled("用户取消")
-            if progress_cb and tot > 1:
-                base_pct = 0.0
+            if progress_cb:
+                frac = 0.0
                 with lock:
-                    base_pct = sum(1 for tt in tasks if tt.status == "已完成")
-                pct = ((base_pct + done / max(1, tot)) / total) * 100.0
-                progress_cb(min(99.0, pct), lbl)
+                    # 该文件识别阶段占整体 0~85%，写出阶段占 85~100%
+                    frac = 0.85 * (float(done) / max(1e-6, float(tot)))
+                    prog[idx] = max(prog[idx], frac)
+                    overall_pct = (sum(prog) / total) * 100.0
+                progress_cb(min(99.0, overall_pct), lbl)
 
         try:
             plan = scan_file(task.src, dict(settings_run), page_progress_cb=_scan_pp, cancel_event=cancel_event)
             if cancel_event.is_set():
                 raise RedactCancelled("用户取消")
             task.plan = plan
+            _update_prog_direct(idx, 0.85, f"{task.src.name} 识别完成，正在写出…")
             with lock:
                 cand = compute_output_path(task, settings)
                 n = 2
@@ -382,7 +393,9 @@ def run_batch(
                     n += 1
                 used_outputs.add(str(cand.resolve()).lower())
 
-            st = apply_file_plan(task.src, cand, plan, settings, cancel_event=cancel_event)
+            def _apply_pp(dn, tot_p):
+                _update_prog_direct(idx, 0.85 + 0.15 * (dn / max(1, tot_p)), f"{task.src.name} 写出脱敏文件 {dn}/{tot_p} 页")
+            st = apply_file_plan(task.src, cand, plan, settings, cancel_event=cancel_event, page_cb=_apply_pp)
             task.hits = st["hits"]
             task.by_type = st["by_type"]
             task.seals = st["seals"]
@@ -453,7 +466,9 @@ def run_batch(
                 if file_done_cb:
                     file_done_cb(idx, t)
                 if progress_cb:
-                    progress_cb((len(done_set) / max(1, total)) * 100, f"已完成 {len(done_set)}/{total}")
+                    with lock:
+                        ov = max((sum(prog) / total) * 100, (len(done_set) / max(1, total)) * 100)
+                    progress_cb(min(100.0, ov), f"已完成 {len(done_set)}/{total} 个文件")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 

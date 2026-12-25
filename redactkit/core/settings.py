@@ -54,7 +54,7 @@ def default_config() -> dict:
         "suffix_text": "_脱敏",
         "keep_structure": True,
         "write_report": False,
-        "workflow_mode": "review",
+        "workflow_mode": "direct",
         "scan_concurrency": 2,
         # AI 接口设置（注意：ai_api_key 永不写入此文件）
         "ai_provider": "deepseek",
@@ -72,6 +72,7 @@ def default_config() -> dict:
         "ai_focus_semantic": True,
         "ai_domain_legal": True,
         "legal_default_migrated": True,
+        "direct_default_migrated": True,
         "ai_privacy_consent": False,
         "ai_verified": False,
         "ai_verified_sig": "",
@@ -152,6 +153,9 @@ class SettingsStore:
             if cfg.get("replacement_mode") == "smart":
                 cfg["replacement_mode"] = "blackbox"
             cfg["legal_default_migrated"] = True
+        if not cfg.get("direct_default_migrated"):
+            cfg["workflow_mode"] = "direct"
+            cfg["direct_default_migrated"] = True
         if cfg.get("ai_verified_sig") != ai_config_signature(cfg):
             cfg["ai_verified"] = False
         return cfg

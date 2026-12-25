@@ -139,7 +139,7 @@ class ConnectAIFlowTests(unittest.TestCase):
                 t = FileTask(src=src)
                 win.redact_page.tasks.append(t)
                 win.redact_page._rebuild_table()
-                win.redact_page.workflow_combo.setCurrentIndex(1)  # direct 一键脱敏
+                win.redact_page.workflow_combo.setCurrentIndex(win.redact_page.workflow_combo.findData("direct"))
                 win.redact_page.output_edit.setText(str(tp / "out"))
 
                 loop2 = QEventLoop()
