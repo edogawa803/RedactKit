@@ -374,7 +374,8 @@ def run_batch(
                 frac = 0.0
                 with lock:
                     # 该文件识别阶段占整体 0~85%，写出阶段占 85~100%
-                    frac = 0.85 * (float(done) / max(1e-6, float(tot)))
+                    ratio = max(0.0, min(1.0, float(done) / max(1e-6, float(tot))))
+                    frac = 0.85 * ratio
                     prog[idx] = max(prog[idx], frac)
                     overall_pct = (sum(prog) / total) * 100.0
                 progress_cb(min(99.0, overall_pct), lbl)

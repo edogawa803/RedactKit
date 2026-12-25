@@ -14,6 +14,8 @@ from openpyxl import load_workbook
 from openpyxl.comments import Comment
 
 from .handlers.docx_handler import _all_runs, apply_text_edits_to_runs, iter_all_paragraphs
+from .flow_ocr import build_image_flow, rects_for_flow_span, standalone_person_spans
+from .patterns import _is_plausible_person, _is_plausible_org, ORG_REJECT_KEYWORDS
 from .handlers.ocr_redact import (
     _CJK_BASE,
     _char_weight,
@@ -105,6 +107,25 @@ def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, f
     if inter.is_empty:
         return 0.0
     return inter.get_area() / max(1e-6, min(ra.get_area(), rb.get_area()))
+
+
+def _run_ai_vision(bgr: np.ndarray, detector: Detector, settings: dict) -> tuple[list[dict], list[tuple[str, str, str]]]:
+    """调用 AI 视觉定位，返回 (visual_boxes, [(key, type_id, label)...])。失败时记录一次错误并回退本地结果。"""
+    if not settings.get("use_ai_vision"):
+        return [], []
+    labels = settings.get("ai_vision_labels") or ["人脸", "手写签名", "印章"]
+    vboxes: list[dict] = []
+    vis_entries: list[tuple[str, str, str]] = []
+    try:
+        client = detector.get_ai_client()
+        found = client.ground_visuals(bgr, labels, model=detector.ai_vision_model)
+        for label, rect in found:
+            key = f"VISUAL:AI:{label}"
+            vboxes.append({"box": [int(v) for v in rect], "key": key, "is_visual": True})
+            vis_entries.append((key, f"VISUAL:{label}", f"AI视觉·{label}"))
+    except Exception as exc:
+        detector.record_error_once("ai_vision_err", f"AI 视觉定位失败（已跳过并继续本地处理）：{str(exc)[:140]}")
+    return vboxes, vis_entries
 
 
 def _ai_matches_in_text(text: str, templates: list[MatchItem]) -> list[MatchItem]:
@@ -305,126 +326,192 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
         plan.update({"kind": "xlsx", "units": units})
 
     elif ext == ".pdf":
-        from concurrent.futures import ThreadPoolExecutor
-        from .handlers.ocr_redact import _iou_overlap, sub_rect_for_span
-
         src = fitz.open(str(input_path))
-        page_entries = {}
-        text_line_rects = {}
-        ai_texts_by_page = {}
-        ocr_rendered_jobs = []
+        page_entries: dict[int, dict] = {}
+        text_lrects: dict[int, list] = {}
+        page_flows: dict[int, dict] = {}
+        local_ms_pages: dict[int, list[MatchItem]] = {}
+        ai_texts_by_page: dict[int, str] = {}
+
+        forced_ocr_logged = False
         try:
+            # 第一阶段：本地 OCR 与本地规则（强制所有无文字层页面做 OCR）
             for i in range(len(src)):
                 if cancel_event is not None and cancel_event.is_set():
-                    raise RedactCancelled('用户取消 PDF 识别')
-                if page_progress_cb:
-                    page_progress_cb(i * 0.2, 1.0, f"{input_path.name} 正在读取页面 {i + 1}/{len(src)}")
+                    raise RedactCancelled("用户取消 PDF 识别")
                 page = src[i]
                 plain_text = page.get_text("text").strip()
-                is_scanned = len(plain_text) < 15 and (settings.get("ocr_enabled", True) or settings.get("redact_seals", True))
+                is_scanned = len(plain_text) < 15
+                if is_scanned and not settings.get("ocr_enabled", True) and not forced_ocr_logged:
+                    forced_ocr_logged = True
+                    if settings.get("_log_cb"):
+                        settings["_log_cb"](f"{input_path.name}：检测到纯扫描图片页但 OCR 开关为关，已自动强制开启 OCR 识别（防止原样输出未脱敏文件）", "WARN")
+
                 if is_scanned:
+                    if page_progress_cb:
+                        page_progress_cb(i / max(1, len(src)) * 0.8, 1.0, f"{input_path.name} 正在 OCR 识别扫描页 {i + 1}/{len(src)}")
                     pix = page.get_pixmap(dpi=PDF_SCAN_DPI, alpha=False)
                     arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
                     bgr = (arr[:, :, :3][:, :, ::-1]).copy()
-                    ocr_rendered_jobs.append((i, bgr))
+                    s_cfg = dict(settings)
+                    s_cfg["_ocr_force"] = True
+                    flow = build_image_flow(bgr, s_cfg, cancel_event=cancel_event)
+                    page_flows[i] = flow
+                    ft = flow["flow_text"]
+                    ai_texts_by_page[i] = ft
+                    local_ms_pages[i] = select_non_overlapping(detector.detect(ft, use_ai=False, use_has=False)) if ft else []
+                    if ft and "PERSON" in detector.entity_types:
+                        extra_p = [MatchItem(s, e, "PERSON", ft[s:e], "context") for s, e in standalone_person_spans(flow)]
+                        if extra_p:
+                            local_ms_pages[i] = select_non_overlapping(list(local_ms_pages[i]) + extra_p)
+                    page_entries[i] = {"page": i, "scanned": True, "flow": flow}
+                    if page_progress_cb:
+                        page_progress_cb((i + 1) / max(1, len(src)) * 0.8, 1.0, f"{input_path.name} 扫描页 {i + 1}/{len(src)} 识别完成")
                 else:
-                    line_rects = _pdf_local_line_rects(page, detector, builder)
-                    text_line_rects[i] = line_rects
-                    page_entries[i] = {"page": i, "scanned": False, "rects": line_rects}
-                    ai_texts_by_page[i] = page.get_text("text")
-
-            if ocr_rendered_jobs:
-                total_scan = len(ocr_rendered_jobs)
-                # 实测在 CPU 上串行 OCR（每会话 4 线程无自旋）比多会话抢核快 3~4 倍，且页页可取消、进度持续可见
-                for done_i, (idx, bgr_img) in enumerate(ocr_rendered_jobs):
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise RedactCancelled('用户取消 OCR 扫描页')
-                    if page_progress_cb:
-                        page_progress_cb(0.2 + 0.65 * done_i / max(1, total_scan), 1.0, f"{input_path.name} 正在 OCR 识别扫描页 {done_i + 1}/{total_scan}（每页约 2 秒）")
-                    analysis = analyze_image(bgr_img, detector, settings, use_ai_text=False, cancel_event=cancel_event)
-                    pw, ph = bgr_img.shape[1], bgr_img.shape[0]
-                    for e in analysis["entities"]:
-                        if e.get("is_visual"):
-                            builder.add_visual(e["key"], e["type_id"], e["text"], e["count"])
-                        else:
-                            key = e["key"]
-                            if key not in builder.map:
-                                builder.map[key] = {
-                                    "key": key, "type_id": e["type_id"], "text": e["text"], "group_key": e.get("group_key"),
-                                    "count": 0, "is_visual": False,
-                                    "rep": builder.context.get_replacement(e["type_id"], e["text"], e.get("group_key")), "enabled": True,
-                                }
-                            builder.map[key]["count"] += e["count"]
-                    page_entries[idx] = {
-                        "page": idx, "scanned": True, "w_px": pw, "h_px": ph,
-                        "boxes": analysis["boxes"], "ocr_items": analysis["ocr_items"],
-                    }
-                    ai_texts_by_page[idx] = chr(10).join(dict.fromkeys(oi["text"] for oi in analysis["ocr_items"]))
-                    if page_progress_cb:
-                        page_progress_cb(0.2 + 0.65 * (done_i + 1) / max(1, total_scan), 1.0, f"{input_path.name} 已完成扫描页 {done_i + 1}/{total_scan}")
-
-            ordered_texts = [ai_texts_by_page[i] for i in sorted(ai_texts_by_page.keys())]
-            ai_templates = detector.batch_ner_templates(ordered_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []
-
-            for i in sorted(page_entries.keys()):
-                entry = page_entries[i]
-                page = src[i]
-                if not entry.get("scanned"):
-                    if ai_templates:
-                        _pdf_apply_ai_to_lines(page, text_line_rects[i], ai_templates, builder)
-                    dedup_rects = []
-                    for rect, key in text_line_rects[i]:
-                        if not any(_rect_overlap(rect, o["box"]) > 0.6 for o in dedup_rects):
-                            dedup_rects.append({"box": [round(v, 2) for v in rect], "key": key, "is_visual": False})
+                    lrects = _pdf_local_line_rects(page, detector, builder)
                     if settings.get("use_ai_vision") and settings.get("ai_vision_all_pdf"):
-                        pix = page.get_pixmap(dpi=150, alpha=False)
-                        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                        bgr = img[:, :, :3][:, :, ::-1].copy()
-                        try:
-                            labels = settings.get("ai_vision_labels") or ["人脸", "手写签名"]
-                            found = detector.get_ai_client().ground_visuals(bgr, labels, model=detector.ai_vision_model)
-                            sx, sy = page.rect.width / pix.width, page.rect.height / pix.height
-                            vcount = Counter()
-                            for lbl, r in found:
-                                key = f"VISUAL:AI:{lbl}"
-                                vcount[key] += 1
-                                dedup_rects.append({"box": [r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy], "key": key, "is_visual": True})
-                            for k, c in vcount.items():
-                                builder.add_visual(k, f"VISUAL:{k.split(':', 2)[-1]}", f"AI视觉·{k.split(':', 2)[-1]}", c)
-                        except Exception as exc:
-                            detector.record_error_once("ai_vision_err", f"PDF 页 AI 视觉定位失败（已回退本地检测）：{str(exc)[:140]}")
-                    entry["rects"] = dedup_rects
-                else:
-                    if ai_templates and ai_texts_by_page.get(i):
                         pix = page.get_pixmap(dpi=PDF_SCAN_DPI, alpha=False)
                         arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
                         bgr = (arr[:, :, :3][:, :, ::-1]).copy()
-                        ocr_items = entry.get("ocr_items", [])
-                        cur_boxes = list(entry["boxes"])
-                        new_hits = Counter()
-                        for t in ai_templates:
-                            val = t.text
-                            for oi in ocr_items:
-                                ot = oi["text"]
-                                pos = ot.find(val)
-                                while pos != -1:
-                                    r = sub_rect_for_span(oi["box"], ot, pos, pos + len(val), img_bgr=bgr)
-                                    if not any(_iou_overlap(r, tuple(ob["box"])) > 0.5 for ob in cur_boxes):
-                                        cur_boxes.append({"box": [int(x) for x in r], "key": builder.key_for(t), "is_visual": False})
-                                        new_hits[builder.key_for(t)] += 1
-                                    pos = ot.find(val, pos + len(val))
-                        for k, c in new_hits.items():
+                        vb, ve = _run_ai_vision(bgr, detector, settings)
+                        sx, sy = page.rect.width / max(1, pix.width), page.rect.height / max(1, pix.height)
+                        for item in vb:
+                            x0, y0, x1, y1 = item["box"]
+                            lrects.append(((x0 * sx, y0 * sy, x1 * sx, y1 * sy), item["key"]))
+                        text_lrects[i] = lrects
+                        ai_texts_by_page[i] = page.get_text("text")
+                        page_entries[i] = {"page": i, "scanned": False, "_ai_vis_entries": ve, "_ai_vis_boxes": vb}
+                        continue
+                    text_lrects[i] = lrects
+                    ai_texts_by_page[i] = page.get_text("text")
+                    page_entries[i] = {"page": i, "scanned": False}
+
+            # 收集文本页本地规则结果（上面已运行 _pdf_local_line_rects 登记过文本页实体；文本页命中由 lrects 保留）
+
+            # 第二阶段：全文件跨页跨段合并批量 AI 语义识别
+            ordered_texts = [ai_texts_by_page[i] for i in sorted(ai_texts_by_page.keys())]
+            ai_templates = detector.batch_ner_templates(ordered_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []
+
+            # 第三阶段：跨页已知实体汇总（本地标签可信人名/机构 + AI 识别实体），全文扫尾补所有出现位置
+            known_values: dict[tuple[str, str], str | None] = {}  # (type_id, val) -> group_key
+            for i, ms in local_ms_pages.items():
+                for m in ms:
+                    if m.type_id == "PERSON" and m.source == "context" and _is_plausible_person(m.text):
+                        known_values[(m.type_id, m.text)] = m.group_key
+                    elif m.type_id == "INSTITUTION_NAME" and _is_plausible_org(m.text):
+                        known_values[(m.type_id, m.text)] = m.group_key
+                    elif m.fixed_rep is not None:
+                        known_values[(m.type_id, m.text)] = m.group_key
+            # 银行简称扫尾：已从全称（如“华夏银行股份有限公司重庆分行”）确认的机构，提取“XX银行”简称覆盖全文提及处
+            for (tid, val) in list(known_values.keys()):
+                bpos = val.find("银行")
+                if 0 <= bpos <= 10:
+                    short = val[:bpos + 2]
+                    if 4 <= len(short) <= 12 and not any(k in short for k in ORG_REJECT_KEYWORDS):
+                        known_values.setdefault((tid, short), None)
+            for t in ai_templates:
+                known_values[(t.type_id, t.text)] = t.group_key
+
+            if page_progress_cb:
+                page_progress_cb(0.84, 1.0, f"{input_path.name} 正在映射脱敏位置…")
+            page_final_ms: dict[int, list[MatchItem]] = {}
+            page_boxes: dict[int, list[dict]] = {}
+
+            for i in sorted(page_entries.keys()):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RedactCancelled("用户取消映射")
+                entry = page_entries[i]
+                if not entry.get("scanned"):
+                    page = src[i]
+                    if ai_templates:
+                        _pdf_apply_ai_to_lines(page, text_lrects[i], ai_templates, builder)
+                    # 跨页已知值扫尾补充到文本页（用 search_for 精确定位）
+                    extra_k = {}
+                    for (tid, val), gk in known_values.items():
+                        if len(val) < 2:
+                            continue
+                        # 同类型已有出现则无需重复扫（但仍用 search_for 补缺漏出现）
+                        for r in page.search_for(val):
+                            rt = (r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1)
+                            k = f"{tid}||{gk or val}"
                             if k not in builder.map:
-                                t_match = next((tt for tt in ai_templates if builder.key_for(tt) == k), None)
-                                if t_match:
-                                    builder.map[k] = {
-                                        "key": k, "type_id": t_match.type_id, "text": t_match.text, "group_key": t_match.group_key,
-                                        "count": 0, "is_visual": False,
-                                        "rep": builder.context.get_replacement(t_match.type_id, t_match.text, t_match.group_key), "enabled": True,
-                                    }
-                            if k in builder.map:
-                                builder.map[k]["count"] += c
-                        entry["boxes"] = cur_boxes
+                                continue
+                            if not any(_rect_overlap(rt, old[0]) > 0.4 for old in text_lrects[i]):
+                                text_lrects[i].append((rt, k))
+                                extra_k[k] = extra_k.get(k, 0) + 1
+                    for k, c in extra_k.items():
+                        if k in builder.map:
+                            builder.map[k]["count"] += c
+                    vis_keys_added: dict[str, int] = {}
+                    for item in entry.get("_ai_vis_boxes", []):
+                        vis_keys_added[item["key"]] = vis_keys_added.get(item["key"], 0) + 1
+                    for key, tid, lbl in entry.get("_ai_vis_entries", []):
+                        if vis_keys_added.get(key):
+                            builder.add_visual(key, tid, lbl, vis_keys_added.pop(key))
+                    dedup_rects = []
+                    for rect, key in text_lrects[i]:
+                        if not any(_rect_overlap(rect, o["box"]) > 0.6 for o in dedup_rects):
+                            is_v = key.startswith("VISUAL:")
+                            if is_v and key not in builder.map:
+                                builder.add_visual(key, "VISUAL", key, 1)
+                            dedup_rects.append({"box": [round(v, 2) for v in rect], "key": key, "is_visual": is_v})
+                    entry["rects"] = dedup_rects
+                    entry.pop("_ai_vis_entries", None)
+                    entry.pop("_ai_vis_boxes", None)
+                    continue
+
+                flow = entry["flow"]
+                ft = flow["flow_text"]
+                cand_ms = list(local_ms_pages.get(i, [])) + _ai_matches_in_text(ft, ai_templates)
+                for (tid, val), gk in known_values.items():
+                    if len(val) < 2:
+                        continue
+                    for m in re.finditer(re.escape(val), ft):
+                        cand_ms.append(MatchItem(m.start(), m.end(), tid, val, "context", group_key=gk))
+
+                fms = select_non_overlapping(cand_ms)
+                page_final_ms[i] = fms
+                emap_local: dict[str, str] = {}
+                boxes = list(flow.get("visual_boxes", []))
+                hcnt = Counter()
+                occ_seq = 0
+                for m in fms:
+                    if m.fixed_rep is not None:
+                        rep = m.fixed_rep
+                    else:
+                        rep = builder.context.get_replacement(m.type_id, m.text, m.group_key)
+                    key = builder.key_for(m)
+                    if key not in builder.map:
+                        builder.map[key] = {
+                            "key": key, "type_id": m.type_id, "text": m.text, "group_key": m.group_key,
+                            "count": 0, "is_visual": False, "rep": rep, "enabled": True,
+                        }
+                    builder.map[key]["count"] += 1
+                    hcnt[m.type_id] += 1
+                    occ_seq += 1
+                    rects = rects_for_flow_span(flow, m.start, m.end)
+                    for r in rects:
+                        boxes.append({"box": [int(x) for x in r], "key": key, "is_visual": False})
+
+                for ve in flow.get("visual_entities", []):
+                    builder.add_visual(ve["key"], ve["type_id"], ve["text"], ve["count"])
+
+                if settings.get("use_ai_vision"):
+                    page = src[i]
+                    pix = page.get_pixmap(dpi=PDF_SCAN_DPI, alpha=False)
+                    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    page_bgr = (arr[:, :, :3][:, :, ::-1]).copy()
+                    av_boxes, av_ents = _run_ai_vision(page_bgr, detector, settings)
+                    av_counts: dict[str, int] = {}
+                    for item in av_boxes:
+                        boxes.append({"box": item["box"], "key": item["key"], "is_visual": True})
+                        av_counts[item["key"]] = av_counts.get(item["key"], 0) + 1
+                    for key, tid, lbl in av_ents:
+                        if av_counts.get(key):
+                            builder.add_visual(key, tid, lbl, av_counts.pop(key))
+
+                entry["boxes"] = boxes
+
             pages = [page_entries[i] for i in sorted(page_entries.keys())]
         finally:
             src.close()
@@ -435,20 +522,42 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
         arr = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
         if arr is None:
             raise ValueError("无法解码图片文件")
-        analysis = analyze_image(arr, detector, settings, use_ai_text=True)
-        for e in analysis["entities"]:
-            if e.get("is_visual"):
-                builder.add_visual(e["key"], e["type_id"], e["text"], e["count"])
-            else:
-                key = e["key"]
-                if key not in builder.map:
-                    builder.map[key] = {
-                        "key": key, "type_id": e["type_id"], "text": e["text"], "group_key": e.get("group_key"),
-                        "count": 0, "is_visual": False,
-                        "rep": builder.context.get_replacement(e["type_id"], e["text"], e.get("group_key")), "enabled": True,
-                    }
-                builder.map[key]["count"] += e["count"]
-        plan.update({"kind": "image", "boxes": analysis["boxes"], "ocr_items": analysis["ocr_items"]})
+        s_cfg = dict(settings)
+        s_cfg["_ocr_force"] = True
+        flow = build_image_flow(arr, s_cfg, cancel_event=cancel_event)
+        ft = flow["flow_text"]
+        local_ms = select_non_overlapping(detector.detect(ft, use_ai=False, use_has=False)) if ft else []
+        if ft and "PERSON" in detector.entity_types:
+            extra_p = [MatchItem(s, e, "PERSON", ft[s:e], "context") for s, e in standalone_person_spans(flow)]
+            if extra_p:
+                local_ms = select_non_overlapping(list(local_ms) + extra_p)
+        ai_tpl = detector.batch_ner_templates([ft], log_cb=settings.get("_log_cb")) if (settings.get("use_ai_text") and ft) else []
+        ai_ms = _ai_matches_in_text(ft, ai_tpl) if ai_tpl else []
+        fms = select_non_overlapping(local_ms + ai_ms)
+
+        for ve in flow.get("visual_entities", []):
+            builder.add_visual(ve["key"], ve["type_id"], ve["text"], ve["count"])
+        boxes = list(flow.get("visual_boxes", []))
+        av_boxes, av_ents = _run_ai_vision(arr, detector, settings)
+        av_counts: dict[str, int] = {}
+        for item in av_boxes:
+            boxes.append({"box": item["box"], "key": item["key"], "is_visual": True})
+            av_counts[item["key"]] = av_counts.get(item["key"], 0) + 1
+        for key, tid, lbl in av_ents:
+            if av_counts.get(key):
+                builder.add_visual(key, tid, lbl, av_counts.pop(key))
+        for m in fms:
+            rep = m.fixed_rep if m.fixed_rep is not None else builder.context.get_replacement(m.type_id, m.text, m.group_key)
+            key = builder.key_for(m)
+            if key not in builder.map:
+                builder.map[key] = {
+                    "key": key, "type_id": m.type_id, "text": m.text, "group_key": m.group_key,
+                    "count": 0, "is_visual": False, "rep": rep, "enabled": True,
+                }
+            builder.map[key]["count"] += 1
+            for r in rects_for_flow_span(flow, m.start, m.end):
+                boxes.append({"box": [int(x) for x in r], "key": key, "is_visual": False})
+        plan.update({"kind": "image", "boxes": boxes, "flow": flow, "ocr_items": []})
     else:
         raise ValueError(f"不支持的文件格式：{ext}")
 
@@ -720,7 +829,14 @@ def add_word_to_plan(plan: dict, word: str, label: str, rep_text: str, input_pat
             for entry in plan["pages"]:
                 i = entry["page"]
                 if entry.get("scanned"):
-                    for oi in entry.get("ocr_items", []):
+                    if entry.get("flow"):
+                        ft = entry["flow"]["flow_text"]
+                        for m in re.finditer(re.escape(word), ft):
+                            for r in rects_for_flow_span(entry["flow"], m.start(), m.end()):
+                                if not any(_rect_overlap(r, tuple(o["box"])) > 0.5 for o in entry["boxes"]):
+                                    entry["boxes"].append({"box": list(r), "key": key, "is_visual": False})
+                                    emap[key]["count"] += 1
+                    for oi in ([] if entry.get("flow") else entry.get("ocr_items", [])):
                         if word in oi["text"]:
                             b = oi["box"]
                             quad = [[float(p[0]), float(p[1])] for p in b]
@@ -740,7 +856,14 @@ def add_word_to_plan(plan: dict, word: str, label: str, rep_text: str, input_pat
             src.close()
 
     elif kind == "image":
-        for oi in plan.get("ocr_items", []):
+        if plan.get("flow"):
+            ft = plan["flow"]["flow_text"]
+            for m in re.finditer(re.escape(word), ft):
+                for r in rects_for_flow_span(plan["flow"], m.start(), m.end()):
+                    if not any(_rect_overlap(r, tuple(o["box"])) > 0.5 for o in plan["boxes"]):
+                        plan["boxes"].append({"box": list(r), "key": key, "is_visual": False})
+                        emap[key]["count"] += 1
+        for oi in ([] if plan.get("flow") else plan.get("ocr_items", [])):
             if word in oi["text"]:
                 b = oi["box"]
                 quad = [[float(p[0]), float(p[1])] for p in b]

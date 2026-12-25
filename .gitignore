@@ -11,4 +11,5 @@ output/
 /data/
 ui_preview/
 pyinstaller_build.log
+*.log
 .pytest_cache/

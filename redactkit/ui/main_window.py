@@ -594,7 +594,15 @@ class MainWindow(QMainWindow):
         box = QMessageBox(parent)
         box.setWindowTitle("脱敏导出完成" if fail == 0 else "脱敏导出完成（含失败项）")
         box.setIcon(QMessageBox.Icon.Information if fail == 0 else QMessageBox.Icon.Warning)
-        box.setText(f"成功 {ok} 个文件，失败 {fail} 个，取消 {cancelled} 个\n本次导出脱敏 {hits} 处敏感信息。\n\n输出目录：{out_dir}")
+        zero_hit_done = [t for t in results if t.status == "已完成" and t.hits == 0 and t.seals == 0]
+        if hits == 0 or zero_hit_done:
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("导出完成（警告：存在 0 命中文件）")
+            box.setText(f"已完成 {ok} 个文件，但其中 {len(zero_hit_done)} 个文件识别命中为 0 处（本次总计 {hits} 处）。\n\n"
+                        f"注意：0 命中不代表已完成脱敏！请打开输出文件人工核对是否已有黑框覆盖。\n"
+                        f"（纯扫描 PDF 已强制 OCR；若文本型文件确无敏感信息也可能为 0。可在「接入 AI」页接入 AI 提升语义召回。）\n\n输出目录：{out_dir}")
+        else:
+            box.setText(f"成功 {ok} 个文件，失败 {fail} 个，取消 {cancelled} 个\n本次导出脱敏 {hits} 处敏感信息。\n\n输出目录：{out_dir}")
         btn_open = box.addButton("打开输出文件夹", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
         box.exec()

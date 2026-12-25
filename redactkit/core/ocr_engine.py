@@ -127,38 +127,54 @@ def detect_color_seals(img_bgr: np.ndarray, red: bool = True, blue: bool = True)
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
     mask = np.zeros((h, w), dtype=np.uint8)
     if red:
-        mask1 = cv2.inRange(hsv, (0, 70, 70), (12, 255, 255))
-        mask2 = cv2.inRange(hsv, (156, 70, 70), (180, 255, 255))
+        mask1 = cv2.inRange(hsv, (0, 50, 65), (14, 255, 255))
+        mask2 = cv2.inRange(hsv, (155, 50, 65), (180, 255, 255))
         mask = cv2.bitwise_or(mask, cv2.bitwise_or(mask1, mask2))
     if blue:
         # 蓝色印章常见色相区间 H 95~130
-        maskb = cv2.inRange(hsv, (95, 70, 70), (130, 255, 255))
+        maskb = cv2.inRange(hsv, (95, 60, 70), (130, 255, 255))
         mask = cv2.bitwise_or(mask, maskb)
     if not mask.any():
         return []
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    # 用大范围膨胀把同一枚印章的内星、外圈文字、弧形残片桥接成同一团簇，再按原始墨迹像素求外接框
+    bridge = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (95, 95))
+    grouped = cv2.dilate(mask, bridge)
+    contours, _ = cv2.findContours(grouped, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    min_area = (h * w) * 0.0012
+    min_pixels = max(350, int((h * w) * 0.00016))
     rects: list[tuple[int, int, int, int]] = []
+    pad = max(14, int(min(h, w) * 0.012))
     for c in contours:
-        area = cv2.contourArea(c)
-        if area < min_area:
+        gx, gy, gw, gh = cv2.boundingRect(c)
+        x0g, y0g = max(0, gx - 10), max(0, gy - 10)
+        x1g, y1g = min(w, gx + gw + 10), min(h, gy + gh + 10)
+        sub = mask[y0g:y1g, x0g:x1g] > 0
+        pix_cnt = int(sub.sum())
+        if pix_cnt < min_pixels:
             continue
-        x, y, bw, bh = cv2.boundingRect(c)
-        ratio = bw / max(bh, 1)
-        fill = area / max(bw * bh, 1)
-        touches_edge = x <= 8 or y <= 8 or (x + bw) >= w - 8 or (y + bh) >= h - 8
-        if (0.6 <= ratio <= 1.6 and fill >= 0.18) or (touches_edge and max(bw, bh) >= min(h, w) * 0.08 and fill >= 0.12):
-            pad = 8
-            x0 = max(0, x - pad)
-            y0 = max(0, y - pad)
-            x1 = min(w, x + bw + pad)
-            y1 = min(h, y + bh + pad)
-            rects.append((x0, y0, x1, y1))
-    return rects
+        ys, xs = np.where(sub)
+        ix0, iy0 = x0g + int(xs.min()), y0g + int(ys.min())
+        ix1, iy1 = x0g + int(xs.max()), y0g + int(ys.max())
+        bw, bh = ix1 - ix0 + 1, iy1 - iy0 + 1
+        touches_edge = ix0 <= 12 or iy0 <= 12 or ix1 >= w - 12 or iy1 >= h - 12
+        if touches_edge:
+            ok = max(bw, bh) >= 45 and min(bw, bh) >= 12
+        else:
+            ok = bw >= 40 and bh >= 40 and max(bw / max(bh, 1), bh / max(bw, 1)) <= 3.2
+        if ok:
+            rects.append((max(0, ix0 - pad), max(0, iy0 - pad), min(w, ix1 + pad), min(h, iy1 + pad)))
+
+    merged: list[list[int]] = []
+    for r in sorted(rects):
+        if merged:
+            m = merged[-1]
+            if not (r[0] > m[2] + 40 or r[2] < m[0] - 40 or r[1] > m[3] + 40 or r[3] < m[1] - 40):
+                m[0] = min(m[0], r[0]); m[1] = min(m[1], r[1])
+                m[2] = max(m[2], r[2]); m[3] = max(m[3], r[3])
+                continue
+        merged.append([r[0], r[1], r[2], r[3]])
+    return [tuple(m) for m in merged]
 
 
 def detect_red_seals(img_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:

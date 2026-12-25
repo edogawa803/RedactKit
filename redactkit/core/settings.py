@@ -42,7 +42,8 @@ def default_config() -> dict:
         "ocr_enabled": True,
         "redact_seals": True,
         "blue_seal_enabled": True,
-        "red_ink_suppress": True,
+        "red_ink_suppress": False,
+        "seal_speed_migrated": True,
         "face_detect_enabled": False,
         "qr_detect_enabled": False,
         "image_method": "fill",
@@ -73,6 +74,7 @@ def default_config() -> dict:
         "ai_domain_legal": True,
         "legal_default_migrated": True,
         "direct_default_migrated": True,
+        "ocr_force_default_migrated": True,
         "ai_privacy_consent": False,
         "ai_verified": False,
         "ai_verified_sig": "",
@@ -121,6 +123,30 @@ def _migrate_old_ai_settings(cfg: dict) -> None:
             cfg["ai_vision_model"] = AI_PROVIDERS[pid].get("default_vision", "")
 
 
+def _migrate_saved_config(cfg: dict) -> None:
+    """对磁盘读取的旧 settings.json 一次性升级默认值；必须在合并进 default_config() 之前执行。"""
+    if not cfg.get("legal_default_migrated"):
+        if cfg.get("preset_id") in ("general", None, ""):
+            legal_p = next((p for p in load_presets() if p["id"] == "legal"), None)
+            if legal_p:
+                cfg["preset_id"] = "legal"
+                cfg["entity_types"] = list(legal_p["types"])
+        if cfg.get("replacement_mode") in ("smart", None, ""):
+            cfg["replacement_mode"] = "blackbox"
+        cfg["legal_default_migrated"] = True
+    if not cfg.get("direct_default_migrated"):
+        cfg["workflow_mode"] = "direct"
+        cfg["direct_default_migrated"] = True
+    if not cfg.get("ocr_force_default_migrated"):
+        cfg["ocr_enabled"] = True
+        cfg["redact_seals"] = True
+        cfg["use_rules"] = True
+        cfg["ocr_force_default_migrated"] = True
+    if not cfg.get("seal_speed_migrated"):
+        cfg["red_ink_suppress"] = False
+        cfg["seal_speed_migrated"] = True
+
+
 SENSITIVE_SETTINGS_KEYS = ("ai_api_key",)
 
 
@@ -133,29 +159,20 @@ class SettingsStore:
 
     def load(self) -> dict:
         cfg = default_config()
+        saved = None
         if self.file.exists():
             try:
-                saved = json.loads(self.file.read_text(encoding="utf-8"))
-                if isinstance(saved, dict):
-                    for k in SENSITIVE_SETTINGS_KEYS:
-                        saved.pop(k, None)
-                    cfg.update(saved)
+                data = json.loads(self.file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    saved = data
             except Exception:
                 pass
+        if saved is not None:
+            for k in SENSITIVE_SETTINGS_KEYS:
+                saved.pop(k, None)
+            _migrate_saved_config(saved)
+            cfg.update(saved)
         _migrate_old_ai_settings(cfg)
-        # 一次性将旧默认配置升级为“法律诉讼预设 + 黑框覆盖”（用户在界面改选保存后以用户选择为准）
-        if not cfg.get("legal_default_migrated"):
-            if cfg.get("preset_id") in ("general", None, ""):
-                legal_p = next((p for p in load_presets() if p["id"] == "legal"), None)
-                if legal_p:
-                    cfg["preset_id"] = "legal"
-                    cfg["entity_types"] = list(legal_p["types"])
-            if cfg.get("replacement_mode") == "smart":
-                cfg["replacement_mode"] = "blackbox"
-            cfg["legal_default_migrated"] = True
-        if not cfg.get("direct_default_migrated"):
-            cfg["workflow_mode"] = "direct"
-            cfg["direct_default_migrated"] = True
         if cfg.get("ai_verified_sig") != ai_config_signature(cfg):
             cfg["ai_verified"] = False
         return cfg

@@ -16,7 +16,8 @@ ROLE_LABELS = (
     "当事人姓名|当事人|委托诉讼代理人|原告|被告|第三人|申请人|被申请人|委托人|受托人|诉讼代理人|委托代理人|代理人|法定代表人|法人代表|"
     "负责人|联系人|经办人|监护人|患者|患儿|姓名|卖方|买方|甲方|乙方|丙方|丁方|借款人|贷款人|出借人|保证人|担保人|"
     "抵押人|抵押人配偶|配偶|父亲|母亲|之子|之女|报案人|被害人|证人|鉴定人|记录人|审判员|审判长|书记员|律师|医师|医生|护士|"
-    "收款人|付款人|制单人|审核人|审批人|签发人|申请人姓名|户主|投保人|被保险人|受益人|员工姓名|职员"
+    "收款人|付款人|制单人|审核人|审批人|签发人|申请人姓名|户主|投保人|被保险人|受益人|员工姓名|职员|"
+    "调解员|仲裁员|书记员|审判长|审判员|承办法官|执行法官|执行员|签名人|拟稿人|核稿人"
 )
 TITLE_STOP = (
     "先生|女士|经理|主任|律师|法官|医生|教授|老师|总监|董事|同志|职务|电话|手机|身份证|住址|住所|地址|性别|年龄|民族|出生|"
@@ -53,22 +54,19 @@ BUILTIN_REGEX: dict[str, tuple[str, int, str]] = {
     "URL_WEBSITE": (r"https?://[^\s，。；、\"'<>）)】]+|www\.[A-Za-z0-9-]+\.[A-Za-z0-9.-]+[^\s，。；、\"'<>）)】]*", 0, "rule"),
     "LICENSE_PLATE": (r"[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][·\-]?[A-Z0-9]{4,5}[A-Z0-9挂学警港澳]", 0, "rule"),
     "VIN": (r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", 1, "rule"),
-    "LEGAL_CASE_ID": (r"[（(]\s*(?:19|20)\d{2}\s*[）)][\u4e00-\u9fa5A-Za-z0-9]{1,16}?号(?![\u4e00-\u9fa5])", 0, "rule"),
-    "CASE_NUMBER": (r"[（(]\s*(?:19|20)\d{2}\s*[）)][\u4e00-\u9fa5A-Za-z0-9]{1,16}?号", 1, "rule"),
+    "LEGAL_CASE_ID": (r"(?:[（(]\s*(?:19|20)\d{2}\s*[）)][\u4e00-\u9fa5A-Za-z0-9]{1,20}?号|[\u4e00-\u9fa5]{2,12}字第\s*\d{2,12}\s*号)", 0, "rule"),
+    "CASE_NUMBER": (r"[（(]\s*(?:19|20)\d{2}\s*[）)][\u4e00-\u9fa5A-Za-z0-9]{1,20}?号", 1, "rule"),
 }
 
 # 机构名称后缀（公司与机构、机关、医院、学校、银行网点）
 ORG_SUFFIX = (
-    "有限责任公司|股份有限公司|有限公司|集团有限公司|集团|合伙企业|个人独资企业|分公司|子公司|"
-    "律师事务所|会计师事务所|税务师事务所|资产评估事务所|公证处|仲裁委员会|"
-    "人民法院|人民检察院|人民法院[\u4e00-\u9fa5]{0,10}法庭|公安局|分局|派出所|司法局|司法局[\u4e00-\u9fa5]{0,6}局|"
-    "市场监督管理局|财政局|税务局|教育局|民政局|人力资源和社会保障局|政府|管委会|委员会|"
-    "医院|卫生院|社区卫生服务中心|诊所|门诊部|妇幼保健院|"
-    "大学|学院|中学|小学|幼儿园|研究院|研究所|科学院|"
-    "银行(?:[\u4e00-\u9fa5]{1,15})?(?:分行|支行|营业部|支行营业部)?"
+    "有限责任公司|股份有限公司|有限公司|集团有限公司|集团有限公司|集团|合伙企业|个人独资企业|"
+    "律师事务所|会计师事务所|税务师事务所|资产评估事务所|公证处|"
+    "商事调解中心|商事调解院|人民调解委员会|仲裁委员会|"
+    "人民法院|人民检察院|分局|支行|分行|营业部"
 )
 ORG_REGEX = re.compile(
-    rf"(?<![\u4e00-\u9fa5A-Za-z0-9])[\u4e00-\u9fa5（）()A-Za-z0-9]{{2,38}}?(?:{ORG_SUFFIX})(?![\u4e00-\u9fa5])"
+    rf"(?<![\u4e00-\u9fa5A-Za-z0-9])[\u4e00-\u9fa5（）()A-Za-z0-9]{{2,34}}?(?:{ORG_SUFFIX})"
 )
 # 上下文引导的机构：允许前面紧跟标签
 ORG_CTX_REGEX = re.compile(
@@ -77,6 +75,7 @@ ORG_CTX_REGEX = re.compile(
 
 CONTEXT_RULES: list[tuple[str, str, bool]] = [
     ("BIRTH_DATE", r"(?:出生日期|出生年月|出生于|生于)\s*[:：为是]?\s*((?:19|20)\d{2}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2})", True),
+    ("BIRTH_DATE", r"(?<!\d)((?:19|20)\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)\s*生(?![\u4e00-\u9fa5]{2}日)", True),
     # (type_id, regex_with_one_capture_group, strip_boundary_punct)
     ("AUTH_SECRET", r"(?:登录密码|支付密码|密码|口令|password|passwd|pwd)\s*[:：=为是]\s*([^\s，。；,;]{3,40})", True),
     ("USERNAME_PASSWORD", r"(?:登录账号|用户名|user\s*name|account)\s*[:：=]\s*([A-Za-z0-9_@.-]{3,40})", True),
@@ -96,6 +95,57 @@ CONTEXT_RULES: list[tuple[str, str, bool]] = [
     ("CERT_NO", r"(?:证件号码|证件编号)[:：\s]*([A-Za-z0-9]{6,22})", True),
     ("MED_DEPARTMENT", r"(?:科室|就诊科室|住院科室)[:：\s]*([\u4e00-\u9fa5]{2,10}(?:科|室|中心))", True),
 ]
+
+ORG_REJECT_KEYWORDS = (
+    "信用卡", "本金", "利息", "纠纷", "一案", "申请人", "被申请人", "要求", "偿还", "支付",
+    "尚欠", "履行", "义务", "责任", "承担", "截至", "截止", "调解请求", "事实", "理由", "法律规定",
+)
+ORG_REQUIRED_SUFFIX_HINTS = ("公司", "集团", "事务所", "公证处", "调解中心", "调解院", "委员会", "仲裁委员会", "人民法院", "人民检察院", "银行", "分局", "支行", "分行")
+
+TRAILING_NAME_VERBS = set("尚仅支按未应在于与的和及提承同已自因系为是任协向需将可还须仍也皆均所申请")
+
+def _is_plausible_org(val: str) -> bool:
+    if not val or len(val) < 5 or len(val) > 40:
+        return False
+    if any(k in val for k in ORG_REJECT_KEYWORDS):
+        return False
+    # 必须以明确机构后缀结尾（银行本身结尾仅允许“XX银行”而不带其他宾语）
+    if "银行" in val:
+        if not (val.endswith("银行") or val.endswith("分行") or val.endswith("支行") or val.endswith("营业部")):
+            return False
+    if not any(val.endswith(h) for h in ORG_REQUIRED_SUFFIX_HINTS):
+        return False
+    # 不允许内部出现角色分隔符后拼接其他实体（如“申请人”出现在非开头处）
+    for role in ("申请人", "被申请人", "法定代表人", "联系人", "代理人"):
+        if val.find(role) > 2:
+            return False
+    return True
+
+
+def _trim_person_candidate(text: str, name: str, s: int, e: int) -> tuple[str, int]:
+    for suf in ("先", "女", "经", "法"):
+        if len(name) == 3 and name.endswith(suf):
+            e -= 1
+            name = name[:-1]
+            break
+    if len(name) == 3 and name[2] in TRAILING_NAME_VERBS:
+        e -= 1
+        name = name[:-1]
+    return name, e
+
+
+def _is_plausible_person(name: str) -> bool:
+    if not name or not (2 <= len(name) <= 4):
+        return False
+    if name in NAME_STOPWORDS or name in SHORT_NAME_EXCLUDE:
+        return False
+    if any(k in name for k in ("银行", "人民", "公司", "信用", "纠纷", "法律", "调解", "合同", "申请", "身份", "地址", "电话", "本金", "利息")):
+        return False
+    # 尾字为常见非姓名虚词时不取
+    if name[-1] in ("的", "了", "与", "和", "向", "于", "在", "是", "为", "及", "或", "等", "等", "号", "元", "年", "月"):
+        return False
+    return True
+
 
 TRIM_LEFT = "：:，,。；;、（）()【】[]「」《》<> \t\r\n　"
 TRIM_RIGHT = "：:，,。；;、（）()【】[]「」《》<> \t\r\n　"
@@ -154,11 +204,17 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
                         idx += 1
                     s = idx
                     break
-            if e - s >= 6:
-                spans.append((s, e, text[s:e]))
+            val_raw = text[s:e]
+            # 银行带分支后缀补全：例如匹配停在“有限公司”但后面紧跟“重庆分行/支行”
+            extra = re.match(r"(?:[一-龥]{1,8}(?:分行|支行|营业部))", text[e:e+16])
+            if extra and ("银行" in val_raw):
+                e += len(extra.group(0))
+                val_raw = text[s:e]
+            if _is_plausible_org(val_raw):
+                spans.append((s, e, val_raw))
         for m in ORG_CTX_REGEX.finditer(text):
             s, e = _clean_span(text, m.start(1), m.end(1), m.start(1), m.end(1))
-            if e - s >= 6:
+            if _is_plausible_org(text[s:e]):
                 spans.append((s, e, text[s:e]))
         for s, e, val in spans:
             for t in org_types:
@@ -187,31 +243,23 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
     # 中文姓名：角色上下文 + 姓氏库
     if "PERSON" in enabled_types:
         role_pat = re.compile(
-            rf"(?:{ROLE_LABELS})\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[\u4e00-\u9fa5]{{1,2}}|[{SURNAMES}][\u4e00-\u9fa5]{{1,2}})(?![\u4e00-\u9fa5])"
+            rf"(?:{ROLE_LABELS})\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[一-龥]{{1,2}}|[{SURNAMES}][一-龥]{{1,2}})"
         )
         for m in role_pat.finditer(text):
             name = m.group(1)
             s, e = m.start(1), m.end(1)
-            # 去掉末尾紧跟的称谓词（正则被汉字边界卡住时兜底）
-            for suf in ("先", "女", "经", "法"):
-                if name.endswith(suf) and len(name) == 3:
-                    e -= 1
-                    name = name[:-1]
-                    break
-            if name in NAME_STOPWORDS or len(name) < 2:
+            name, e = _trim_person_candidate(text, name, s, e)
+            if name.endswith("银") and text[e:e+1] == "行":
                 continue
-            # 对 3 字姓名若第 3 字为称谓首字（如“王伟先”后接“生”）裁剪
-            if e < len(text) and text[e] in ("生", "士", "务") and len(name) == 3:
-                if name[-1] in ("先", "女", "职"):
-                    e -= 1
-                    name = name[:-1]
+            if not name or not _is_plausible_person(name):
+                continue
             matches.append(MatchItem(s, e, "PERSON", text[s:e], "context"))
 
         # 独立称谓后缀：“张三先生”“李四女士”
         for m in re.finditer(rf"(?<![\u4e00-\u9fa5])([{SURNAMES}][\u4e00-\u9fa5]{{1,2}})(?:先生|女士)(?![\u4e00-\u9fa5])", text):
             s, e = m.start(1), m.end(1)
             val = text[s:e]
-            if val not in NAME_STOPWORDS and not any(x in val for x in ("小", "老")):
+            if _is_plausible_person(val) and not any(x in val for x in ("小", "老")):
                 # “老王/老张”类不取，“王小明”可
                 matches.append(MatchItem(s, e, "PERSON", val, "context"))
 
@@ -231,15 +279,21 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
                 if seg.startswith(label):
                     s += len(label)
                     break
+            else:
+                if seg.startswith("住") and len(seg) >= 8:
+                    s += 1
             s, e = _clean_span(text, s, e, s, e)
             if e - s >= 8:
                 matches.append(MatchItem(s, e, "ADDRESS", text[s:e], "rule"))
 
-        addr_ctx = re.compile(r"(?:住所地|住址|户籍地址|联系地址|通讯地址|详细地址|家庭住址|注册地址|住所)[:：\s]*([^\n\r，。；;]{6,60}(?:号|室|楼|栋|单元|村|组|街|路|巷|道|弄))")
+        addr_ctx = re.compile(r"(?<![\u4e00-\u9fa5])(?:住所地|住址|户籍地址|联系地址|通讯地址|详细地址|家庭住址|注册地址|住所|地址|住)[:：\s]*([^\n\r，。；;]{6,90})")
         for m in addr_ctx.finditer(text):
             s, e = _clean_span(text, m.start(), m.end(), m.start(1), m.end(1))
-            if e > s:
-                matches.append(MatchItem(s, e, "ADDRESS", text[s:e], "context"))
+            while e > s and text[e - 1] in "、及和":
+                e -= 1
+            seg = text[s:e]
+            if e - s >= 6 and any(k in seg for k in ("号", "路", "街", "镇", "村", "区", "县", "楼", "层", "室")):
+                matches.append(MatchItem(s, e, "ADDRESS", seg, "context"))
 
     # 性别、年龄（保守：仅标签引导）
     if "GENDER" in enabled_types:
@@ -261,7 +315,7 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
     # 整段文本本身即为短姓名（如表格名单单元格中的“张伟”）
     if "PERSON" in enabled_types and not any(m.type_id == "PERSON" for m in matches):
         stripped = text.strip(" ：:，,。；;、\t\r\n　")
-        if 2 <= len(stripped) <= 3 and stripped[0] in SURNAMES and stripped not in SHORT_NAME_EXCLUDE:
+        if 2 <= len(stripped) <= 3 and stripped[0] in SURNAMES and _is_plausible_person(stripped):
             s = text.find(stripped)
             matches.append(MatchItem(s, s + len(stripped), "PERSON", stripped, "context"))
 
