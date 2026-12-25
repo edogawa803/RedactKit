@@ -8,6 +8,7 @@ from .ai_client import AIClient, load_api_key
 from .has_client import HaSClient
 from .patterns import NAME_STOPWORDS, run_builtin_rules
 from .replacer import MatchItem, select_non_overlapping
+from .cancel import RedactCancelled
 from .schemas import load_entity_types
 
 
@@ -46,6 +47,7 @@ class Detector:
         self.custom_regexes: list[dict] = settings.get("custom_regexes", []) or []
         self.regex_timeout: float = float(settings.get("regex_timeout", 1.0) or 1.0)
 
+        self.cancel_event = settings.get("_cancel_event")
         self._has_client: HaSClient | None = None
         self._ai_client: AIClient | None = None
         self.errors: list[str] = []
@@ -77,6 +79,7 @@ class Detector:
                 max_retries=self.ai_max_retries,
                 use_proxy=self.ai_use_proxy,
                 shared_state=self.settings.get("_ai_breaker_state"),
+                cancel_event=self.cancel_event,
             )
         return self._ai_client
 
@@ -151,23 +154,41 @@ class Detector:
             log_cb(f"AI 极速批量识别：{len(uniq_texts)} 段去重文本合并为 {len(chunks)} 个批次调用 {self.ai_model}（非逐段/逐页调用）", "INFO")
 
         def _run_chunk(chunk_text: str) -> list[dict]:
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise RedactCancelled("用户取消 AI 识别")
             if breaker and breaker.get("tripped"):
                 return []
             try:
                 client = AIClient(
                     base_url=self.ai_base_url, api_key=self.ai_api_key, model=self.ai_model,
                     timeout=self.ai_timeout, max_retries=self.ai_max_retries, use_proxy=self.ai_use_proxy,
-                    shared_state=breaker,
+                    shared_state=breaker, cancel_event=self.cancel_event,
                 )
                 return client.ner(chunk_text, defs, model=self.ai_model, legal_domain=self.settings.get("ai_domain_legal", True))
+            except RedactCancelled:
+                raise
             except Exception as exc:
                 self.record_error_once("ai_batch_err", f"AI 批次识别请求异常（已回退本地结果）：{str(exc)[:140]}")
                 return []
 
         all_raw: list[dict] = []
-        with ThreadPoolExecutor(max_workers=min(2, len(chunks))) as pool:
-            for res in pool.map(_run_chunk, chunks):
-                all_raw.extend(res)
+        pool = ThreadPoolExecutor(max_workers=min(2, len(chunks)))
+        try:
+            futs = [pool.submit(_run_chunk, ch) for ch in chunks]
+            for fut in futs:
+                if self.cancel_event is not None and self.cancel_event.is_set():
+                    for f in futs:
+                        f.cancel()
+                    raise RedactCancelled("用户取消 AI 批次识别")
+                try:
+                    all_raw.extend(fut.result(timeout=60))
+                except RedactCancelled:
+                    raise
+                except Exception:
+                    continue
+        finally:
+            # 取消或结束时绝不等待未完成的后台 HTTP 请求
+            pool.shutdown(wait=False, cancel_futures=True)
 
         uniq_templates: dict[tuple[str, str], MatchItem] = {}
         for it in all_raw:
@@ -189,6 +210,8 @@ class Detector:
         client = self.get_ai_client()
         matches: list[MatchItem] = []
         for seg_start, seg_text in self._chunk_text(text, self.ai_chunk_chars, overlap=60):
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise RedactCancelled('用户取消 AI 识别')
             items = client.ner(seg_text, defs, legal_domain=self.settings.get("ai_domain_legal", True))
             for it in items:
                 type_id = self.resolve_ai_type(it["type"])

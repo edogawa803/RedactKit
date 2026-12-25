@@ -24,6 +24,7 @@ from .handlers.ocr_redact import (
 )
 from .handlers.text_handler import SUPPORTED_TEXT_EXTS, read_text_with_encoding
 from .replacer import MatchItem, RedactionContext, select_non_overlapping
+from .cancel import RedactCancelled
 
 PDF_SCAN_DPI = 180
 
@@ -231,7 +232,12 @@ def _collect_text_pdf_rects(page, detector, settings: dict, builder: EntityBuild
     return out
 
 
-def scan_file(input_path: Path, settings: dict, page_progress_cb=None) -> dict:
+def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_event=None) -> dict:
+    if cancel_event is not None and cancel_event.is_set():
+        raise RedactCancelled('用户取消任务')
+    settings = dict(settings)
+    if cancel_event is not None:
+        settings['_cancel_event'] = cancel_event
     from .detector import Detector
 
     detector = Detector(settings)
@@ -309,6 +315,8 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None) -> dict:
         ocr_rendered_jobs = []
         try:
             for i in range(len(src)):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RedactCancelled('用户取消 PDF 识别')
                 if page_progress_cb:
                     page_progress_cb(i, len(src), f"{input_path.name} 准备第 {i + 1}/{len(src)} 页")
                 page = src[i]
@@ -330,11 +338,24 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None) -> dict:
 
                 def _local_ocr_job(item):
                     idx, bgr_img = item
-                    res = analyze_image(bgr_img, detector, settings, use_ai_text=False)
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RedactCancelled('用户取消 OCR')
+                    res = analyze_image(bgr_img, detector, settings, use_ai_text=False, cancel_event=cancel_event)
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RedactCancelled('用户取消 OCR')
                     return idx, res, bgr_img.shape[1], bgr_img.shape[0]
 
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    for idx, analysis, pw, ph in pool.map(_local_ocr_job, ocr_rendered_jobs):
+                pool = ThreadPoolExecutor(max_workers=workers)
+                try:
+                    futs = [pool.submit(_local_ocr_job, job) for job in ocr_rendered_jobs]
+                    results_iter = []
+                    for fut in futs:
+                        if cancel_event is not None and cancel_event.is_set():
+                            for f in futs:
+                                f.cancel()
+                            raise RedactCancelled('用户取消 OCR 扫描页')
+                        results_iter.append(fut.result())
+                    for idx, analysis, pw, ph in results_iter:
                         for e in analysis["entities"]:
                             if e.get("is_visual"):
                                 builder.add_visual(e["key"], e["type_id"], e["text"], e["count"])
@@ -352,6 +373,9 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None) -> dict:
                             "boxes": analysis["boxes"], "ocr_items": analysis["ocr_items"],
                         }
                         ai_texts_by_page[idx] = "\n".join(dict.fromkeys(oi["text"] for oi in analysis["ocr_items"]))
+
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
 
             ordered_texts = [ai_texts_by_page[i] for i in sorted(ai_texts_by_page.keys())]
             ai_templates = detector.batch_ner_templates(ordered_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []
@@ -494,6 +518,8 @@ def apply_file_plan(input_path: Path, output_path: Path, plan: dict, settings: d
         paras = iter_all_paragraphs(doc)
         unit_map = {u["p_idx"]: u["matches"] for u in plan.get("units", [])}
         for idx, ms in unit_map.items():
+            if cancel_event is not None and cancel_event.is_set():
+                break
             if idx < len(paras):
                 runs = _all_runs(paras[idx])
                 edits = [(m["start"], m["end"], str(emap[m["key"]]["rep"])) for m in ms if emap.get(m["key"], {}).get("enabled", True) and m["key"] in emap]
@@ -503,6 +529,8 @@ def apply_file_plan(input_path: Path, output_path: Path, plan: dict, settings: d
     elif kind == "xlsx":
         wb = load_workbook(str(input_path))
         for u in plan.get("units", []):
+            if cancel_event is not None and cancel_event.is_set():
+                break
             ws = wb.worksheets[u["sheet"]]
             cell = ws[u["coord"]]
             ms = [m for m in u["matches"] if emap.get(m["key"], {}).get("enabled", True)]
@@ -581,8 +609,15 @@ def apply_file_plan(input_path: Path, output_path: Path, plan: dict, settings: d
     else:
         raise ValueError(f"未知的计划类型：{kind}")
 
+    is_cancelled = bool(cancel_event is not None and cancel_event.is_set())
+    if is_cancelled and output_path.exists():
+        try:
+            output_path.unlink()
+        except OSError:
+            pass
+        raise RedactCancelled("用户取消导出")
     st = plan_stats(plan, settings)
-    st["cancelled"] = bool(cancel_event is not None and cancel_event.is_set())
+    st["cancelled"] = is_cancelled
     return st
 
 

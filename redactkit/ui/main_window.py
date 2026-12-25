@@ -63,6 +63,8 @@ class MainWindow(QMainWindow):
     def __init__(self, enable_startup_prompt: bool = True):
         super().__init__()
         self.enable_startup_prompt = enable_startup_prompt
+        self._allow_hard_exit = enable_startup_prompt
+        self._closing = False
         self.store = SettingsStore()
         self.settings = self.store.dict
         self.worker: BatchWorker | None = None
@@ -500,8 +502,41 @@ class MainWindow(QMainWindow):
     def stop_batch(self):
         if self.worker and self.worker.isRunning():
             self.worker.stop()
-            self.redact_page.status_label.setText("正在安全停止（完成当前步骤后终止）…")
-            self.log("收到停止请求，正在取消后续任务…", "WARN")
+            self.redact_page.btn_run.setDisabled(True)
+            self.redact_page.btn_run.setText("正在停止…")
+            self.redact_page.status_label.setText("正在停止任务（已取消排队项，最多 5 秒内自动强制恢复）…")
+            self.log("收到停止请求：正在立即取消排队任务与可中断网络请求…", "WARN")
+            QTimer.singleShot(5000, self._force_stop_if_still_running)
+
+    def _force_stop_if_still_running(self):
+        w = self.worker
+        if w is None or not w.isRunning():
+            return
+        # 5 秒还没停（例如卡在 C++ OCR 或底层 socket 读取）：直接强制终止工作线程，恢复软件可操作
+        self.log("后台任务在 5 秒内未自行停止，已触发强制停止看门狗，立即恢复界面。", "WARN")
+        for sig in (w.progress, w.task_updated, w.log, w.batch_finished):
+            try:
+                sig.disconnect()
+            except Exception:
+                pass
+        try:
+            w.terminate()
+            w.wait(1000)
+        except Exception:
+            pass
+        w.setParent(None)
+        w.deleteLater()
+        self.worker = None
+
+        for t in self.redact_page.tasks:
+            if t.status in ("处理中", "识别中", "导出中"):
+                t.status = "已取消"
+            self.redact_page.refresh_task_row(t)
+            self.persist_task(t)
+        self.redact_page.set_running(False)
+        self.redact_page.btn_run.setEnabled(True)
+        self.redact_page.progress.setValue(0)
+        self.redact_page.status_label.setText("任务已停止（已强制终止卡住的后台线程）。界面已恢复，可继续操作或正常退出软件。")
 
     def _on_progress(self, pct: float, msg: str):
         self.redact_page.progress.setValue(int(max(0, min(100, pct)) * 10))
@@ -509,10 +544,14 @@ class MainWindow(QMainWindow):
             self.redact_page.status_label.setText(f"处理中 ({pct:.0f}%) — {msg}")
 
     def _on_task_updated(self, t):
+        if getattr(self, '_closing', False):
+            return
         self.redact_page.refresh_task_row(t)
         self.persist_task(t)
 
     def _on_batch_finished(self, results: list, mode: str):
+        if getattr(self, '_closing', False):
+            return
         self.redact_page.set_running(False)
         for t in results:
             self.persist_task(t)
@@ -581,15 +620,41 @@ class MainWindow(QMainWindow):
         dlg.activateWindow()
 
     def closeEvent(self, event):
-        if self.worker and self.worker.isRunning():
-            ret = QMessageBox.question(self, "任务进行中", "后台任务仍在运行，确定停止并退出吗？")
-            if ret != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
+        self._closing = True
+        hard_exit_needed = False
+        if self.worker is not None and self.worker.isRunning():
             self.worker.stop()
-            self.worker.wait(8000)
+            if not self.worker.wait(2000):
+                try:
+                    self.worker.terminate()
+                    self.worker.wait(500)
+                except Exception:
+                    pass
+            hard_exit_needed = self.worker.isRunning()
         if self.review_dialog is not None:
+            self.review_dialog._closing = True if hasattr(self.review_dialog, '_closing') else False
+            try:
+                self.review_dialog._close_pdf()
+            except Exception:
+                pass
             self.review_dialog.close()
-        self._collect_all_page_settings()
-        self.task_store.close()
+        if self._startup_dlg is not None:
+            try:
+                self._startup_dlg.choice_made.disconnect()
+            except Exception:
+                pass
+            self._startup_dlg.close()
+            self._startup_dlg = None
+        try:
+            self._collect_all_page_settings()
+        except Exception:
+            pass
+        try:
+            self.task_store.close()
+        except Exception:
+            pass
         event.accept()
+        # 若后台仍有卡死的 C++/socket 线程导致 Python 非守护线程阻止进程退出，150ms 后强制结束进程保证彻底退出
+        if (hard_exit_needed or (self.worker is not None and self.worker.isRunning())) and getattr(self, "_allow_hard_exit", True):
+            import os
+            QTimer.singleShot(150, lambda: os._exit(0))

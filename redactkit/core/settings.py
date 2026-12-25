@@ -53,7 +53,7 @@ def default_config() -> dict:
         "naming_mode": "suffix",
         "suffix_text": "_脱敏",
         "keep_structure": True,
-        "write_report": True,
+        "write_report": False,
         "workflow_mode": "review",
         "scan_concurrency": 2,
         # AI 接口设置（注意：ai_api_key 永不写入此文件）
@@ -61,7 +61,7 @@ def default_config() -> dict:
         "ai_base_url": "https://api.deepseek.com",
         "ai_model": "deepseek-flash",
         "ai_vision_model": "deepseek-flash",
-        "ai_timeout": 45,
+        "ai_timeout": 25,
         "ai_max_retries": 2,
         "ai_use_proxy": False,
         "use_ai_text": False,
@@ -94,6 +94,8 @@ def _migrate_old_ai_settings(cfg: dict) -> None:
     pid = cfg.get("ai_provider", "kimi")
     info = AI_PROVIDERS.get(pid, AI_PROVIDERS["custom"])
     url = str(cfg.get("ai_base_url", "")).lower()
+    if cfg.get("ai_timeout") == 60:
+        cfg["ai_timeout"] = 25
     m = str(cfg.get("ai_model", "") or "")
     vm = str(cfg.get("ai_vision_model", "") or "")
 

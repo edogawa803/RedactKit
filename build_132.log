@@ -1,0 +1,234 @@
+178 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.11
+179 INFO: Python: 3.13.9
+223 INFO: Platform: Windows-11-10.0.26300-SP0
+223 INFO: Python environment: C:\Users\28293\AppData\Local\Programs\Python\Python313
+226 INFO: Removing temporary files and cleaning cache in C:\Users\28293\AppData\Local\pyinstaller
+398 WARNING: Failed to collect submodules for 'onnxruntime.quantization' because importing 'onnxruntime.quantization' raised: ModuleNotFoundError: No module named 'onnx'
+3813 INFO: Module search paths (PYTHONPATH):
+['D:\\【AI OA】\\RedactKit',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\python313.zip',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\DLLs',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\win32',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\win32\\lib',
+ 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\Pythonwin',
+ 'D:\\【AI OA】\\RedactKit']
+4282 INFO: Appending 'binaries' from .spec
+4282 INFO: Appending 'datas' from .spec
+4288 INFO: checking Analysis
+4288 INFO: Building Analysis because Analysis-00.toc is non existent
+4288 INFO: Looking for Python shared library...
+4288 INFO: Using Python shared library: C:\Users\28293\AppData\Local\Programs\Python\Python313\python313.dll
+4288 INFO: Running Analysis Analysis-00.toc
+4288 INFO: Target bytecode optimization level: 0
+4288 INFO: Initializing module dependency graph...
+4289 INFO: Initializing module graph hook caches...
+4297 INFO: Analyzing modules for base_library.zip ...
+5266 INFO: Processing standard module hook 'hook-heapq.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+5415 INFO: Processing standard module hook 'hook-math.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+5675 INFO: Processing standard module hook 'hook-encodings.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+7344 INFO: Processing standard module hook 'hook-pickle.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+8643 INFO: Caching module dependency graph...
+8685 INFO: Analyzing D:\【AI OA】\RedactKit\run_dev.py
+8694 INFO: Processing standard module hook 'hook-PySide6.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+8922 INFO: Processing standard module hook 'hook-shiboken6.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+9051 INFO: Processing standard module hook 'hook-PySide6.QtNetwork.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+11964 INFO: Processing standard module hook 'hook-PySide6.QtCore.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+15934 INFO: Processing standard module hook 'hook-PySide6.QtGui.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+34740 INFO: Processing standard module hook 'hook-PySide6.QtWidgets.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+39231 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+39397 INFO: Processing standard module hook 'hook-xml.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+39682 INFO: Processing standard module hook 'hook-_ctypes.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+39730 INFO: Processing standard module hook 'hook-docx.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+39836 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+39840 INFO: SetuptoolsInfo: initializing cached setuptools info...
+43794 INFO: Processing standard module hook 'hook-lxml.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+44141 INFO: Processing standard module hook 'hook-lxml.etree.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+44619 INFO: Processing standard module hook 'hook-openpyxl.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+44717 INFO: Processing standard module hook 'hook-numpy.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+45008 INFO: Processing standard module hook 'hook-platform.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+45111 INFO: Processing standard module hook 'hook-sysconfig.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+45262 INFO: Processing standard module hook 'hook-webbrowser.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+46082 INFO: Processing standard module hook 'hook-difflib.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+48046 INFO: Processing standard module hook 'hook-charset_normalizer.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+48615 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+48933 INFO: Processing standard module hook 'hook-PIL.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+49030 INFO: Processing standard module hook 'hook-PIL.Image.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+49609 INFO: Processing standard module hook 'hook-PIL.ImageFilter.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+51342 INFO: Processing standard module hook 'hook-pymupdf.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+55401 INFO: Processing standard module hook 'hook-cv2.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+56086 INFO: Processing standard module hook 'hook-onnxruntime.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+56273 INFO: Processing standard module hook 'hook-pkg_resources.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+56718 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+56813 INFO: Processing pre-safe-import-module hook 'hook-jaraco.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+56815 INFO: Setuptools: 'jaraco' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco'!
+56819 INFO: Processing standard module hook 'hook-setuptools.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+56833 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+56878 INFO: Processing pre-safe-import-module hook 'hook-jaraco.functools.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+56879 INFO: Setuptools: 'jaraco.functools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco.functools'!
+56888 INFO: Processing pre-safe-import-module hook 'hook-more_itertools.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+56889 INFO: Setuptools: 'more_itertools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.more_itertools'!
+57121 INFO: Processing pre-safe-import-module hook 'hook-jaraco.text.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57122 INFO: Setuptools: 'jaraco.text' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco.text'!
+57131 INFO: Processing standard module hook 'hook-setuptools._vendor.jaraco.text.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+57134 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57135 INFO: Processing pre-safe-import-module hook 'hook-jaraco.context.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57136 INFO: Setuptools: 'jaraco.context' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco.context'!
+57142 INFO: Processing pre-safe-import-module hook 'hook-backports.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57144 INFO: Setuptools: 'backports' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.backports'!
+57336 INFO: Processing pre-safe-import-module hook 'hook-importlib_metadata.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57338 INFO: Setuptools: 'importlib_metadata' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.importlib_metadata'!
+57360 INFO: Processing standard module hook 'hook-setuptools._vendor.importlib_metadata.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+57362 INFO: Processing pre-safe-import-module hook 'hook-zipp.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57364 INFO: Setuptools: 'zipp' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.zipp'!
+57622 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57623 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.tomli'!
+58098 INFO: Processing pre-safe-import-module hook 'hook-wheel.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+58099 INFO: Setuptools: 'wheel' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.wheel'!
+58298 INFO: Processing pre-safe-import-module hook 'hook-platformdirs.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+58300 INFO: Setuptools: 'platformdirs' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.platformdirs'!
+58343 INFO: Processing pre-safe-import-module hook 'hook-tensorflow.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\pre_safe_import_module'
+58497 INFO: Processing standard module hook 'hook-regex.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+58797 INFO: Processing standard module hook 'hook-urllib3.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+59405 INFO: Processing standard module hook 'hook-certifi.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+59561 INFO: Processing standard module hook 'hook-sqlite3.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+60149 INFO: Analyzing hidden import 'rapidocr_onnxruntime.ch_ppocr_v2_cls'
+60158 INFO: Analyzing hidden import 'rapidocr_onnxruntime.ch_ppocr_v3_det'
+60213 INFO: Processing standard module hook 'hook-shapely.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+60411 INFO: Analyzing hidden import 'rapidocr_onnxruntime.ch_ppocr_v3_rec'
+60420 INFO: Analyzing hidden import 'onnxruntime.capi.convert_npz_to_onnx_adapter'
+60423 INFO: Analyzing hidden import 'onnxruntime.datasets'
+60424 INFO: Analyzing hidden import 'onnxruntime.transformers.affinity_helper'
+60426 INFO: Analyzing hidden import 'onnxruntime.transformers.benchmark'
+60457 INFO: Analyzing hidden import 'onnxruntime.transformers.benchmark_helper'
+60580 INFO: Analyzing hidden import 'onnxruntime.transformers.bert_perf_test'
+60598 INFO: Analyzing hidden import 'onnxruntime.transformers.bert_test_data'
+60614 INFO: Analyzing hidden import 'onnxruntime.transformers.compare_bert_results'
+60621 INFO: Analyzing hidden import 'onnxruntime.transformers.constants'
+60623 INFO: Analyzing hidden import 'onnxruntime.transformers.convert_generation'
+73008 INFO: Processing standard module hook 'hook-xml.dom.domreg.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+74260 INFO: Analyzing hidden import 'onnxruntime.transformers.convert_tf_models_to_pytorch'
+74266 INFO: Analyzing hidden import 'onnxruntime.transformers.convert_to_packing_mode'
+74281 INFO: Analyzing hidden import 'onnxruntime.transformers.dynamo_onnx_helper'
+74289 INFO: Analyzing hidden import 'onnxruntime.transformers.float16'
+74307 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_attention'
+74344 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_attention_clip'
+74352 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_attention_sam2'
+74366 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_attention_unet'
+74396 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_attention_vae'
+74406 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_bart_attention'
+74419 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_base'
+74427 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_bias_add'
+74429 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_biasgelu'
+74433 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_biassplitgelu'
+74436 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_conformer_attention'
+74442 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_constant_fold'
+74447 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_embedlayer'
+74467 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_fastgelu'
+74480 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_gelu'
+74488 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_gelu_approximation'
+74490 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_gemmfastgelu'
+74495 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_gpt_attention'
+74509 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_gpt_attention_megatron'
+74518 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_gpt_attention_no_past'
+74527 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_group_norm'
+74534 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_layernorm'
+74548 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_mha_mmdit'
+74562 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_nhwc_conv'
+74565 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_options'
+74572 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_qordered_attention'
+74583 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_qordered_gelu'
+74587 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_qordered_layernorm'
+74590 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_qordered_matmul'
+74598 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_quickgelu'
+74601 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_reshape'
+74606 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_rotary_attention'
+74647 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_shape'
+74652 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_simplified_layernorm'
+74656 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_skip_group_norm'
+74663 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_skiplayernorm'
+74670 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_transpose'
+74675 INFO: Analyzing hidden import 'onnxruntime.transformers.fusion_utils'
+74685 INFO: Analyzing hidden import 'onnxruntime.transformers.huggingface_models'
+74688 INFO: Analyzing hidden import 'onnxruntime.transformers.import_utils'
+74690 INFO: Analyzing hidden import 'onnxruntime.transformers.io_binding_helper'
+74704 INFO: Analyzing hidden import 'onnxruntime.transformers.large_model_exporter'
+74720 INFO: Analyzing hidden import 'onnxruntime.transformers.metrics'
+74726 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_exporter'
+74746 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model'
+74803 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_bart'
+74809 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_bert'
+74827 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_bert_keras'
+74841 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_bert_tf'
+74858 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_clip'
+74861 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_conformer'
+74863 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_gpt2'
+74867 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_mmdit'
+74873 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_phi'
+74905 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_sam2'
+74910 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_t5'
+74936 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_tnlr'
+74943 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_unet'
+74953 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_model_vae'
+74956 INFO: Analyzing hidden import 'onnxruntime.transformers.onnx_utils'
+74958 INFO: Analyzing hidden import 'onnxruntime.transformers.optimizer'
+74973 INFO: Analyzing hidden import 'onnxruntime.transformers.past_helper'
+74978 INFO: Analyzing hidden import 'onnxruntime.transformers.profile_result_processor'
+74989 INFO: Analyzing hidden import 'onnxruntime.transformers.profiler'
+75000 INFO: Analyzing hidden import 'onnxruntime.transformers.quantize_helper'
+75601 INFO: Analyzing hidden import 'onnxruntime.transformers.shape_infer_helper'
+75605 INFO: Analyzing hidden import 'onnxruntime.transformers.shape_optimizer'
+75619 INFO: Analyzing hidden import 'onnxruntime.transformers.torch_onnx_export_helper'
+75621 INFO: Processing module hooks (post-graph stage)...
+76252 INFO: Processing standard module hook 'hook-lxml.isoschematron.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+76584 INFO: Processing standard module hook 'hook-PIL.SpiderImagePlugin.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+77060 INFO: Processing standard module hook 'hook-lxml.objectify.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+77082 INFO: Performing binary vs. data reclassification (535 entries)
+77150 INFO: Looking for ctypes DLLs
+77214 INFO: Analyzing run-time hooks ...
+77223 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+77228 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+77230 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+77233 INFO: Including run-time hook 'pyi_rth_setuptools.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+77234 INFO: Including run-time hook 'pyi_rth_pkgres.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+77239 INFO: Including run-time hook 'pyi_rth_pyside6.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+77242 INFO: Processing pre-find-module-path hook 'hook-_pyi_rth_utils.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+77244 INFO: Processing standard module hook 'hook-_pyi_rth_utils.py' from 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+77280 INFO: Creating base_library.zip...
+77306 INFO: Looking for dynamic libraries
+C:\Users\28293\AppData\Local\Programs\Python\Python313\Lib\site-packages\PyInstaller\building\build_main.py:227: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  __import__(package)
+80191 INFO: Extra DLL search directories (AddDllDirectory): ['C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\shiboken6', 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\numpy.libs', 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\cv2\\../../x64/vc17/bin', 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\shapely.libs']
+80191 INFO: Extra DLL search directories (PATH): ['C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\cv2\\../../x64/vc17/bin', 'C:\\Users\\28293\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PySide6']
+82268 INFO: Warnings written to D:\【AI OA】\RedactKit\build\redactkit\warn-redactkit.txt
+82429 INFO: Graph cross-reference written to D:\【AI OA】\RedactKit\build\redactkit\xref-redactkit.html
+82499 INFO: checking PYZ
+82499 INFO: Building PYZ because PYZ-00.toc is non existent
+82499 INFO: Building PYZ (ZlibArchive) D:\【AI OA】\RedactKit\build\redactkit\PYZ-00.pyz
+84600 INFO: Building PYZ (ZlibArchive) D:\【AI OA】\RedactKit\build\redactkit\PYZ-00.pyz completed successfully.
+84646 INFO: checking PKG
+84646 INFO: Building PKG because PKG-00.toc is non existent
+84646 INFO: Building PKG (CArchive) 小海脱敏助手.pkg
+84688 INFO: Building PKG (CArchive) 小海脱敏助手.pkg completed successfully.
+84689 INFO: Bootloader C:\Users\28293\AppData\Local\Programs\Python\Python313\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
+84689 INFO: checking EXE
+84690 INFO: Building EXE because EXE-00.toc is non existent
+84690 INFO: Building EXE from EXE-00.toc
+84690 INFO: Copying bootloader EXE to D:\【AI OA】\RedactKit\build\redactkit\小海脱敏助手.exe
+84767 INFO: Copying icon to EXE
+84817 INFO: Copying version information to EXE
+84865 INFO: Copying 0 resources to EXE
+84865 INFO: Embedding manifest in EXE
+84913 INFO: Appending PKG archive to EXE
+85142 INFO: Fixing EXE headers
+85686 INFO: Building EXE from EXE-00.toc completed successfully.
+85692 INFO: checking COLLECT
+85693 INFO: Building COLLECT because COLLECT-00.toc is non existent
+85693 INFO: Building COLLECT COLLECT-00.toc
+86785 INFO: Building COLLECT COLLECT-00.toc completed successfully.
+86798 INFO: Build complete! The results are available in: D:\【AI OA】\RedactKit\dist
+
+绿色免安装目录：D:\【AI OA】\RedactKit\dist_portable\小海脱敏助手
+压缩包：D:\【AI OA】\RedactKit\dist_portable\XiaoHaiRedact_Portable_v1.3.2_win64.zip（170.8 MB）

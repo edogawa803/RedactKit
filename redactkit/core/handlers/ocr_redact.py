@@ -168,7 +168,11 @@ def _red_pixel_ratio(img_bgr: np.ndarray) -> float:
     return red_px / max(1, img_bgr.shape[0] * img_bgr.shape[1])
 
 
-def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bool = True) -> dict:
+def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bool = True, cancel_event=None) -> dict:
+    from ...core.cancel import RedactCancelled
+    def _chk():
+        if cancel_event is not None and cancel_event.is_set():
+            raise RedactCancelled('用户取消图像分析')
     """对一张图像执行本地文字规则、红墨抑制补检、AI 语义映射与视觉目标检测，返回可持久化/复核的坐标数据。"""
     ocr_enabled = settings.get("ocr_enabled", True)
     redact_seals = settings.get("redact_seals", True)
@@ -212,8 +216,11 @@ def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bo
             ent["count"] += 1
             draw_boxes.setdefault(key, []).extend(rects)
 
+    _chk()
     if ocr_enabled:
+        _chk()
         pass1_boxes = run_ocr_on_array(img_bgr)
+        _chk()
         segments = _group_boxes_into_segments(pass1_boxes)
         ocr_items.extend({"text": b.text, "box": b.box} for b in pass1_boxes)
 
@@ -233,7 +240,9 @@ def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bo
                 add_text_occurrence(m, rects_for_span_on_segment(seg_text, spans, m.start, m.end, img_bgr))
 
         # 红墨抑制二次识别：仅当页面确实存在红章墨迹时才跑第二遍 OCR（无红章页直接跳过，省一半时间）
+        _chk()
         if red_ink and _red_pixel_ratio(img_bgr) > 0.0004:
+            _chk()
             white_img = red_ink_suppression_image(img_bgr)
             pass2_boxes = run_ocr_on_array(white_img)
             ocr_items.extend({"text": b.text, "box": b.box} for b in pass2_boxes if b.score >= 0.5)
@@ -257,6 +266,7 @@ def analyze_image(img_bgr: np.ndarray, detector, settings: dict, use_ai_text: bo
                         add_text_occurrence(m, new_rects)
 
         # AI 文本语义识别：整页 OCR 文本一次或分块发给模型，再把返回值映射回本地 OCR 像素框
+        _chk()
         if use_ai_text and settings.get("use_ai_text") and seg_texts:
             page_text = "\n".join(seg_texts)
             ai_matches = detector.detect_ai_only(page_text)

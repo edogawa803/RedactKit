@@ -4,7 +4,9 @@ import base64
 import json
 import re
 import threading
+from .cancel import RedactCancelled
 import time
+import threading
 
 import cv2
 import requests
@@ -301,6 +303,7 @@ class AIClient:
         max_retries: int = 3,
         use_proxy: bool = False,
         shared_state: dict | None = None,
+        cancel_event=None,
     ):
         self.base_url = (base_url or "").strip().rstrip("/")
         for suffix in ("/chat/completions", "/chat/completion"):
@@ -312,6 +315,7 @@ class AIClient:
         self.max_retries = max(1, int(max_retries or 3))
         self.session = requests.Session()
         self.session.trust_env = bool(use_proxy)
+        self.session.mount("https://", requests.adapters.HTTPAdapter(pool_connections=2, pool_maxsize=4))
         self._lock = threading.Lock()
         self.prompt_tokens = 0
         self.completion_tokens = 0
@@ -319,12 +323,25 @@ class AIClient:
         self._st.setdefault("tripped", False)
         self._st.setdefault("reason", "")
         self._st.setdefault("fails", 0)
+        self.cancel_event = cancel_event or threading.Event()
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
+
+    def _check_cancel(self) -> None:
+        from .cancel import RedactCancelled
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise RedactCancelled("用户取消任务")
+
+    def _sleep(self, seconds: float) -> None:
+        if self.cancel_event is not None:
+            if self.cancel_event.wait(seconds):
+                self._check_cancel()
+        else:
+            time.sleep(seconds)
 
     def _trip(self, reason: str) -> None:
         self._st["tripped"] = True
@@ -487,6 +504,7 @@ class AIClient:
         max_attempts = min(5, max(self.max_retries + 2, 4))
         attempt = 0
         while attempt < max_attempts:
+            self._check_cancel()
             if self._st.get("tripped") and not ignore_trip:
                 raise RuntimeError(f"AI 已熔断跳过（原因：{self._st.get('reason')}）")
             attempt += 1
@@ -495,7 +513,7 @@ class AIClient:
                     f"{self.base_url}/chat/completions",
                     headers=self._headers(),
                     json=payload,
-                    timeout=(10, self.timeout),  # 连接 10 秒快速失败，读取使用配置超时
+                    timeout=(6, self.timeout),  # 连接 10 秒快速失败，读取使用配置超时
                 )
                 if r.status_code == 400:
                     while strip_queue and strip_queue[0] not in payload:
@@ -505,7 +523,7 @@ class AIClient:
                         payload.pop(field, None)
                         continue
                 if r.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries + 1:
-                    time.sleep(min(2 ** (attempt - 1), 4))
+                    self._sleep(min(1.5 * attempt, 3))
                     continue
                 if r.status_code >= 400:
                     msg_err = f"HTTP {r.status_code}：{extract_server_error_text(r.text)}"
@@ -527,6 +545,8 @@ class AIClient:
                     raise RuntimeError("模型返回内容为空（可能思考 token 占满预算，已自动尝试关闭思考）")
                 self._st["fails"] = 0
                 return content
+            except RedactCancelled:
+                raise
             except RuntimeError as exc:
                 last_err = str(exc)
                 if "HTTP" in last_err and not any(code in last_err for code in ("429", "500", "502", "503", "504")):

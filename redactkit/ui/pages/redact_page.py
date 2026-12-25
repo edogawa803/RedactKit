@@ -258,7 +258,7 @@ class RedactPage(QWidget):
         self.chk_structure = QCheckBox("保留子目录结构")
         self.chk_structure.setChecked(True)
         self.chk_report = QCheckBox("生成 CSV 脱敏报告")
-        self.chk_report.setChecked(True)
+        self.chk_report.setChecked(False)
         row2.addSpacing(10)
         row2.addWidget(self.chk_structure)
         row2.addWidget(self.chk_report)
@@ -272,7 +272,7 @@ class RedactPage(QWidget):
         out_adv = CollapsibleCard(
             "文件命名与报告选项",
             naming_box,
-            hint="默认原名后加 _脱敏 · 保留子目录 · 生成 CSV 报告",
+            hint="默认原名后加 _脱敏 · 保留子目录 · 默认不生成 CSV 报告",
             expanded=False,
         )
         out_adv.setStyleSheet("QFrame#card { background: transparent; border: none; }")
@@ -319,7 +319,7 @@ class RedactPage(QWidget):
         self.suffix_edit.setText(s.get("suffix_text", "_脱敏"))
         self.suffix_edit.blockSignals(False)
         self.chk_structure.setChecked(s.get("keep_structure", True))
-        self.chk_report.setChecked(s.get("write_report", True))
+        self.chk_report.setChecked(s.get("write_report", False))
 
         pidx = self.preset_combo.findData(s.get("preset_id", "general"))
         self.preset_combo.blockSignals(True)
@@ -585,6 +585,7 @@ class RedactPage(QWidget):
 
     def set_running(self, running: bool):
         self.is_running = running
+        self.btn_run.setEnabled(True)
         self.btn_run.setText("停止任务" if running else "")
         if not running:
             self._update_run_button_text()

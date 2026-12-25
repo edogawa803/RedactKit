@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .handlers import ALL_SUPPORTED_EXTS, process_file
 from .replacer import RedactionContext
+from .cancel import RedactCancelled
 from .schemas import type_label
 
 
@@ -105,6 +106,10 @@ def _describe_active_engines(settings: dict) -> str:
     return " + ".join(parts) if parts else "自定义规则"
 
 
+def _sleep_or_stop(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 def scan_tasks(
     tasks: list[FileTask],
     settings: dict,
@@ -114,9 +119,13 @@ def scan_tasks(
     cancel_event=None,
     skip_completed_planned: bool = False,
 ) -> list[FileTask]:
-    """并发识别阶段：只生成脱敏计划（不写出脱敏文件），供人工复核。"""
+    """并发识别阶段：支持随时取消且 0.2 秒内退出调度循环，不等待挂起的 HTTP 请求。"""
+    import threading as _th
+    from concurrent.futures import FIRST_COMPLETED, wait
     from .plan_engine import plan_stats, scan_file
 
+    if cancel_event is None:
+        cancel_event = _th.Event()
     total = len(tasks)
     if total == 0:
         return []
@@ -125,33 +134,25 @@ def scan_tasks(
     settings_run = dict(settings)
     breaker: dict = {}
     settings_run["_ai_breaker_state"] = breaker
+    settings_run["_cancel_event"] = cancel_event
     settings_run["_log_cb"] = log_cb
 
-    pending = []
+    pending = [
+        t for t in tasks
+        if not (skip_completed_planned and t.plan is not None and t.status in ("待复核", "已完成"))
+    ]
     for t in tasks:
-        if cancel_event is not None and cancel_event.is_set():
-            break
-        if skip_completed_planned and t.plan is not None and t.status in ("待复核", "已完成"):
-            continue
-        pending.append(t)
-
-    prog = [0.0] * len(tasks)
-    plock = threading.Lock()
-    task_index = {id(t): i for i, t in enumerate(tasks)}
-
-    def report_overall(label: str):
-        with plock:
-            pct = sum(prog) / max(1, len(tasks)) * 100
-        if progress_cb:
-            progress_cb(min(99.5, pct), label)
+        if t not in pending and t.plan is not None:
+            t.status = "待复核"
 
     if log_cb:
         log_cb(f"开始识别（并发 {concurrency}），引擎：{_describe_active_engines(settings)}", "INFO")
 
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures = {}
+    pool = ThreadPoolExecutor(max_workers=concurrency)
+    future_map = {}
+    try:
         for t in pending:
-            if cancel_event is not None and cancel_event.is_set():
+            if cancel_event.is_set():
                 t.status = "已取消"
                 if task_updated_cb:
                     task_updated_cb(t)
@@ -161,27 +162,30 @@ def scan_tasks(
             t.elapsed = 0.0
             if task_updated_cb:
                 task_updated_cb(t)
-            if log_cb:
-                log_cb(f"开始识别：{t.src.name}", "INFO")
-            t0 = time.time()
-
-            def _pp(done, tot, lbl, tt=t, idx=task_index[id(t)]):
-                with plock:
-                    prog[idx] = max(prog[idx], (done / max(1, tot)) * 0.98)
-                report_overall(lbl)
-                if log_cb and tot > 1 and done > 0 and (done % 10 == 0 or done == tot):
-                    log_cb(f"  … {tt.src.name} 已完成 {done}/{tot} 页", "INFO")
-
-            fut = pool.submit(scan_file, t.src, dict(settings_run), _pp)
-            futures[fut] = (t, t0)
+            fut = pool.submit(scan_file, t.src, dict(settings_run), None, cancel_event)
+            future_map[fut] = (t, time.time())
 
         done_count = 0
-        for fut in as_completed(futures):
-            t, t0 = futures[fut]
-            try:
-                if cancel_event is not None and cancel_event.is_set():
-                    t.status = "已取消"
-                else:
+        cancelled_notified = False
+        remaining = set(future_map.keys())
+        while remaining:
+            if cancel_event.is_set():
+                for f in remaining:
+                    f.cancel()
+                for f in list(remaining):
+                    t, _ = future_map[f]
+                    if t.status in ("识别中", "待处理"):
+                        t.status = "已取消"
+                        if task_updated_cb:
+                            task_updated_cb(t)
+                if log_cb and not cancelled_notified:
+                    cancelled_notified = True
+                    log_cb("收到停止请求：已立即取消后续排队识别任务，后台残留请求不再阻塞界面与退出。", "WARN")
+                break
+            done_futs, remaining = wait(remaining, timeout=0.2, return_when=FIRST_COMPLETED)
+            for fut in done_futs:
+                t, t0 = future_map[fut]
+                try:
                     plan = fut.result()
                     t.plan = plan
                     st = plan_stats(plan, settings)
@@ -189,28 +193,30 @@ def scan_tasks(
                     t.by_type = st["by_type"]
                     t.seals = st["seals"]
                     t.status = "待复核"
-                    for err in plan.get("errors", [])[:6]:
+                    for err in plan.get("errors", [])[:4]:
                         if log_cb:
                             log_cb(f"{t.src.name}：{err}", "WARN")
-            except Exception as exc:
-                t.status = "失败"
-                t.error = str(exc)
-                if log_cb:
-                    log_cb(f"识别失败：{t.src.name} -> {exc}", "ERROR")
-
-            t.elapsed = time.time() - t0
-            with plock:
-                prog[task_index[id(t)]] = 1.0
-            done_count += 1
-            if log_cb and t.status == "待复核":
-                log_cb(f"识别完成 | {t.src.name} | 命中 {t.hits} 处{f'，印章 {t.seals} 处' if t.seals else ''} | {t.elapsed:.2f}s", "INFO")
-            if log_cb and breaker.get("tripped") and not breaker.get("_notified"):
-                breaker["_notified"] = True
-                log_cb(f"AI 接口不可用，本批次后续任务已自动熔断并改用本地离线引擎完成脱敏（原因：{breaker.get('reason', '')}）", "WARN")
-            if task_updated_cb:
-                task_updated_cb(t)
-            report_overall(f"已识别 {done_count}/{len(pending)}（{t.src.name}）")
-
+                except RedactCancelled:
+                    t.status = "已取消"
+                except Exception as exc:
+                    t.status = "失败"
+                    t.error = str(exc)
+                    if log_cb:
+                        log_cb(f"识别失败：{t.src.name} -> {exc}", "ERROR")
+                t.elapsed = time.time() - t0
+                done_count += 1
+                if log_cb and t.status == "待复核":
+                    log_cb(f"识别完成 | {t.src.name} | 命中 {t.hits} 处 | {t.elapsed:.2f}s", "INFO")
+                if log_cb and breaker.get("tripped") and not breaker.get("_notified"):
+                    breaker["_notified"] = True
+                    log_cb(f"AI 接口异常已自动熔断，后续使用本地离线规则完成（原因：{str(breaker.get('reason'))[:100]}）", "WARN")
+                if task_updated_cb:
+                    task_updated_cb(t)
+                if progress_cb:
+                    progress_cb(min(99.5, done_count / max(1, len(pending)) * 100), f"已识别 {done_count}/{len(pending)}")
+    finally:
+        # 关键：绝不 wait=True，否则取消时会卡在线程池退出上
+        pool.shutdown(wait=False, cancel_futures=True)
     return tasks
 
 
@@ -222,7 +228,7 @@ def apply_tasks(
     log_cb=None,
     cancel_event=None,
 ) -> list[FileTask]:
-    """导出阶段：按复核确认后的计划写出文件，不重复调用模型。"""
+    """导出阶段：按复核确认后的计划写出文件，支持立即中止并清理半成品文件。"""
     from .plan_engine import apply_file_plan
 
     out_root = Path(settings["output_dir"]).expanduser()
@@ -268,15 +274,10 @@ def apply_tasks(
             t.by_type = st["by_type"]
             t.seals = st["seals"]
             t.elapsed = time.time() - t0
-            if st.get("cancelled") or (cancel_event is not None and cancel_event.is_set()):
-                t.status = "已取消"
-                try:
-                    if t.out_path.exists():
-                        t.out_path.unlink()
-                except OSError:
-                    pass
-            else:
-                t.status = "已完成"
+            t.status = "已取消" if st.get("cancelled") else "已完成"
+        except RedactCancelled:
+            t.elapsed = time.time() - t0
+            t.status = "已取消"
         except Exception as exc:
             t.elapsed = time.time() - t0
             t.status = "失败"
@@ -284,16 +285,27 @@ def apply_tasks(
             if log_cb:
                 log_cb(f"导出失败：{t.src.name} -> {exc}", "ERROR")
 
-        if log_cb:
-            lvl = "INFO" if t.status == "已完成" else ("WARN" if t.status == "已取消" else "ERROR")
-            log_cb(f"{t.status} | {t.src.name} | 脱敏 {t.hits} 处 | {t.elapsed:.2f}s -> {t.out_path or t.error}", lvl)
+        if log_cb and t.status == "已完成":
+            log_cb(f"已完成 | {t.src.name} | 脱敏 {t.hits} 处 | {t.elapsed:.2f}s -> {t.out_path}", "INFO")
+        elif log_cb and t.status == "失败":
+            log_cb(f"失败 | {t.src.name} | {t.error}", "ERROR")
         if task_updated_cb:
             task_updated_cb(t)
         if progress_cb:
-            progress_cb((idx + 1) / max(1, total) * 100, f"已导出 {idx + 1}/{total}")
+            progress_cb((idx + 1) / max(1, total) * 100, f"已处理 {idx + 1}/{total}")
 
-    results = [t for t in tasks if t.status in ("已完成", "失败", "已取消", "待复核")]
-    if settings.get("write_report", True) and any(t.status == "已完成" for t in results):
+    if cancel_event is not None and cancel_event.is_set():
+        for t in tasks:
+            if t.status in ("待复核", "导出中", "待处理"):
+                t.status = "已取消"
+                if task_updated_cb:
+                    task_updated_cb(t)
+        if log_cb:
+            log_cb("导出已中止（已取消剩余未完成文件，不生成脱敏报告）。", "WARN")
+        return tasks
+
+    results = [t for t in tasks if t.status in ("已完成", "失败", "已取消")]
+    if settings.get("write_report", False) and any(t.status == "已完成" for t in results):
         try:
             report = write_report(out_root, results, settings)
             if log_cb:
@@ -312,12 +324,16 @@ def run_batch(
     log_cb=None,
     cancel_event=None,
 ) -> list[FileTask]:
-    """直接脱敏模式（供 CLI、一键模式和测试使用）：开始即反馈状态，逐页更新进度。"""
-    from .plan_engine import apply_file_plan, plan_stats, scan_file
+    """直接脱敏模式：支持随时取消并在 0.2 秒内返回，绝不被后台慢 HTTP 请求卡住。"""
+    import threading as _th
+    from concurrent.futures import FIRST_COMPLETED, wait
+    from .plan_engine import apply_file_plan, scan_file
 
     total = len(tasks)
     if total == 0:
         return tasks
+    if cancel_event is None:
+        cancel_event = _th.Event()
     concurrency = max(1, min(4, int(settings.get("scan_concurrency", 2) or 2)))
     out_root = Path(settings["output_dir"]).expanduser()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -325,20 +341,16 @@ def run_batch(
     settings_run = dict(settings)
     breaker: dict = {}
     settings_run["_ai_breaker_state"] = breaker
+    settings_run["_cancel_event"] = cancel_event
     settings_run["_log_cb"] = log_cb
 
-    prog = [0.0] * total
-    lock = threading.Lock()
+    lock = _th.Lock()
     used_outputs: set[str] = set()
 
-    def _update_prog(idx: int, frac: float, label: str):
-        with lock:
-            prog[idx] = max(prog[idx], min(1.0, frac))
-            pct = sum(prog) / total * 100.0
-        if progress_cb:
-            progress_cb(min(99.5, pct), label)
-
     def work(idx: int, task: FileTask):
+        if cancel_event.is_set():
+            task.status = "已取消"
+            return idx, task
         t0 = time.time()
         task.status = "处理中"
         task.error = ""
@@ -348,14 +360,20 @@ def run_batch(
             log_cb(f"[{idx + 1}/{total}] 开始处理：{task.src.name}（引擎：{_describe_active_engines(settings)}）", "INFO")
 
         def _scan_pp(done, tot, lbl):
-            _update_prog(idx, (done / max(1, tot)) * 0.85, lbl)
-            if log_cb and tot > 1 and done > 0 and (done % 10 == 0 or done == tot):
-                log_cb(f"  … {task.src.name} 已识别 {done}/{tot} 页", "INFO")
+            if cancel_event.is_set():
+                raise RedactCancelled("用户取消")
+            if progress_cb and tot > 1:
+                base_pct = 0.0
+                with lock:
+                    base_pct = sum(1 for tt in tasks if tt.status == "已完成")
+                pct = ((base_pct + done / max(1, tot)) / total) * 100.0
+                progress_cb(min(99.0, pct), lbl)
 
         try:
-            plan = scan_file(task.src, dict(settings_run), page_progress_cb=_scan_pp)
+            plan = scan_file(task.src, dict(settings_run), page_progress_cb=_scan_pp, cancel_event=cancel_event)
+            if cancel_event.is_set():
+                raise RedactCancelled("用户取消")
             task.plan = plan
-            _update_prog(idx, 0.85, f"{task.src.name} 正在写出脱敏文件…")
             with lock:
                 cand = compute_output_path(task, settings)
                 n = 2
@@ -364,52 +382,88 @@ def run_batch(
                     n += 1
                 used_outputs.add(str(cand.resolve()).lower())
 
-            def _apply_pp(done, tot):
-                _update_prog(idx, 0.85 + (done / max(1, tot)) * 0.15, f"{task.src.name} 写出进度 {done}/{tot} 页")
-
-            st = apply_file_plan(task.src, cand, plan, settings, cancel_event=cancel_event, page_cb=_apply_pp)
+            st = apply_file_plan(task.src, cand, plan, settings, cancel_event=cancel_event)
             task.hits = st["hits"]
             task.by_type = st["by_type"]
             task.seals = st["seals"]
             task.out_path = cand
             task.elapsed = time.time() - t0
             task.status = "已取消" if st.get("cancelled") else "已完成"
-            if task.status == "已取消" and cand.exists():
-                try:
-                    cand.unlink()
-                except OSError:
-                    pass
-            for err in plan.get("errors", [])[:5]:
+            for err in plan.get("errors", [])[:3]:
                 if log_cb:
                     log_cb(f"{task.src.name} 提示：{err}", "WARN")
+        except RedactCancelled:
+            task.elapsed = time.time() - t0
+            task.status = "已取消"
         except Exception as exc:
             task.elapsed = time.time() - t0
             task.status = "失败"
             task.error = str(exc)
-        _update_prog(idx, 1.0, f"{task.src.name} {task.status}")
+        if task.out_path and task.status == "已取消" and Path(task.out_path).exists():
+            try:
+                Path(task.out_path).unlink()
+            except OSError:
+                pass
         return idx, task
 
     if log_cb:
-        log_cb(f"一键脱敏启动：共 {total} 个文件，并发 {concurrency} 线程", "INFO")
+        log_cb(f"一键脱敏启动：共 {total} 个文件，并发 {concurrency} 线程（默认不生成 CSV 报告，可在高级选项开启）", "INFO")
 
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futs = [pool.submit(work, i, t) for i, t in enumerate(tasks)]
-        done = 0
-        for fut in as_completed(futs):
-            idx, task = fut.result()
-            done += 1
-            if log_cb:
-                lvl = "INFO" if task.status == "已完成" else "ERROR"
-                log_cb(f"{task.status} | {task.src.name} | 脱敏 {task.hits} 处 | {task.elapsed:.2f}s -> {task.out_path or task.error}", lvl)
-            if log_cb and breaker.get("tripped") and not breaker.get("_notified"):
-                breaker["_notified"] = True
-                log_cb(f"AI 接口不可用，剩余文件已自动熔断改用本地离线引擎继续完成（原因：{breaker.get('reason', '')}）", "WARN")
-            if file_done_cb:
-                file_done_cb(idx, task)
-            if progress_cb:
-                progress_cb(100.0 if done == total else (done / max(1, total)) * 100, f"已完成 {done}/{total}")
+    pool = ThreadPoolExecutor(max_workers=concurrency)
+    future_map = {}
+    done_set: set[int] = set()
+    cancelled_notified = False
+    try:
+        for i, t in enumerate(tasks):
+            fut = pool.submit(work, i, t)
+            future_map[fut] = (i, t)
+        remaining = set(future_map.keys())
+        while remaining:
+            if cancel_event.is_set():
+                for f in remaining:
+                    f.cancel()
+                for f in list(remaining):
+                    i, t = future_map[f]
+                    if t.status not in ("已完成", "失败", "已取消"):
+                        t.status = "已取消"
+                        if file_done_cb:
+                            file_done_cb(i, t)
+                if log_cb and not cancelled_notified:
+                    cancelled_notified = True
+                    log_cb("已立即停止任务：取消后续排队文件，后台残余连接超时将自动结束，界面与退出不再被阻塞。", "WARN")
+                break
+            done_futs, remaining = wait(remaining, timeout=0.2, return_when=FIRST_COMPLETED)
+            for fut in done_futs:
+                idx, t = future_map[fut]
+                try:
+                    fut.result()
+                except RedactCancelled:
+                    t.status = "已取消"
+                except Exception as exc:
+                    t.status = "失败"
+                    t.error = str(exc)
+                done_set.add(idx)
+                if log_cb:
+                    lvl = "INFO" if t.status == "已完成" else ("WARN" if t.status == "已取消" else "ERROR")
+                    if t.status != "已取消" or not cancelled_notified:
+                        log_cb(f"{t.status} | {t.src.name} | 脱敏 {t.hits} 处 | {t.elapsed:.2f}s", lvl)
+                if log_cb and breaker.get("tripped") and not breaker.get("_notified"):
+                    breaker["_notified"] = True
+                    log_cb(f"AI 接口异常已自动熔断，剩余文件使用本地规则继续完成（{str(breaker.get('reason'))[:100]}）", "WARN")
+                if file_done_cb:
+                    file_done_cb(idx, t)
+                if progress_cb:
+                    progress_cb((len(done_set) / max(1, total)) * 100, f"已完成 {len(done_set)}/{total}")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
-    if settings.get("write_report", True) and tasks:
+    if cancel_event.is_set():
+        for t in tasks:
+            if t.status in ("待处理", "处理中"):
+                t.status = "已取消"
+        return tasks
+
+    if settings.get("write_report", False) and tasks:
         try:
             report = write_report(out_root, tasks, settings)
             if log_cb:

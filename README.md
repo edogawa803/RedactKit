@@ -2,12 +2,18 @@
 
 > ## 直接下载绿色免安装版（含 `小海脱敏助手.exe`，无需 Python 环境）
 >
-> **[点击下载：XiaoHaiRedact_Portable_v1.3.1_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.3.1/XiaoHaiRedact_Portable_v1.3.1_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
+> **[点击下载：XiaoHaiRedact_Portable_v1.3.2_win64.zip](https://github.com/edogawa803/RedactKit/releases/download/v1.3.2/XiaoHaiRedact_Portable_v1.3.2_win64.zip)**（约 171 MB；外层用英文名避免 GitHub 截断汉字，解压后内部仍是「小海脱敏助手」中文文件夹与中文 exe）
 >
 > - **请勿**点击仓库页右侧 `Code → Download ZIP`，也**不要**下载 Releases 页底部的 `Source code (zip)`——那些是**源代码包**，不含 exe。
 > - 解压后打开 `小海脱敏助手` 文件夹，第一层即可看到 **`小海脱敏助手.exe`**，双击运行（exe 需与同目录 `_internal` 放在一起）。
 > - 所有 Releases 见 [发布页](https://github.com/edogawa803/RedactKit/releases)。
 
+> **v1.3.2 取消与退出可靠性修复版**：
+> - **修复“停止任务没效果、卡在正在安全停止、软件卡死无法退出”**：取消信号全链路传入 PDF 页循环、OCR 线程、AI 批次任务与 HTTP 请求/重试等待（`Event.wait` 可瞬间唤醒中断）；所有线程池在取消/结束时不等待挂起线程（`shutdown(wait=False, cancel_futures=True)`），主循环 0.2 秒轮询退出。
+> - **双保险兜底**：点「停止任务」立刻反馈“正在停止…”，超过 5 秒未停自动触发看门狗强制结束后台工作线程并恢复界面；点关闭窗口最多等 2 秒即关窗，若后台仍有 C++/socket 线程卡住进程退出则自动强制结束进程，绝不留下后台退不掉的程序。
+> - **默认不生成脱敏报告**：`生成 CSV 脱敏报告` 默认不勾选（需要时在主页「文件命名与报告选项」展开勾选即可）。
+> - AI 默认读取超时缩短到 25 秒，连接超时 6 秒，降低挂起等待。
+>
 > **v1.3.1 自动选模接入与海力律所 Logo 版**：
 > - **Logo 更换为海力律师事务所图标**（窗口、任务栏、exe 图标与侧边栏标识统一替换；Logo 商标权归海力律所所有，不纳入 MIT 代码许可范围）。
 > - **一键接入彻底简化（不再硬编码模型名）**：针对部分新账号对旧模型（如 `moonshot-v1-8k`）无权限导致 `404 Not found the model ... or Permission denied` 的问题，现在点击「一键接入 AI」会**自动调用 `/models` 读取你的 Key 真实有权限的模型列表并自动挑选最快非推理模型**（如实测 Kimi 新账号下 `kimi-k2.6` 关闭思考后约 1.5 秒/批、支持图片；接口不开放列表时自动探测候选模型兜底）。
