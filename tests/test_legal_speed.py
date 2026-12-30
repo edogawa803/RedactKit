@@ -82,11 +82,11 @@ class LegalSpeedTests(unittest.TestCase):
             self.assertEqual(t.status, "已完成", t.error)
             out = t.out_path.read_text(encoding="utf-8")
             self.assertIn("2025年6月18日", out, "泛合同签订日期不应被法律默认预设涂黑")
-            self.assertIn("林晓峰", out, "当事人姓名应保留不脱敏")
-            self.assertNotIn("欧阳震华", out, "非保留标签的复姓姓名应被黑块覆盖")
+            self.assertIn("林晓峰", out, "姓名默认全保留")
+            self.assertIn("欧阳震华", out, "法定代表人姓名也默认保留")
             self.assertNotIn("1985年4月12日", out, "出生日期应被遮盖")
             self.assertIn("█", out, "文本默认应使用黑方块覆盖")
-            self.assertNotIn("[", out.split("法定代表人：")[1][:6], "黑框模式不应输出方括号标签")
+            self.assertNotIn("[", out.split("出生日期：")[1][:6], "黑框模式不应输出方括号标签")
 
             # PDF 文本页应为纯黑填充框
             pdf_p = base / "合同.pdf"
@@ -104,7 +104,7 @@ class LegalSpeedTests(unittest.TestCase):
             txt_after = out_pdf[0].get_text()
             out_pdf.close()
             self.assertGreater(len(black_fills), 0, f"PDF 页未绘制纯黑框：fill 列表={[d.get('fill') for d in drawings]}")
-            self.assertNotIn("王建国", txt_after)
+            self.assertIn("王建国", txt_after)
             self.assertIn("林晓峰", txt_after)
             self.assertNotIn("13711112222", txt_after)
 
@@ -129,6 +129,7 @@ class LegalSpeedTests(unittest.TestCase):
                 "ai_provider": "custom",
                 "ai_focus_semantic": True,
                 "scan_concurrency": 2,
+                "keep_all_names": False,  # 本基准测试验证含 PERSON 的 AI 批量合并提速效果
             })
             t0 = time.time()
             t = FileTask(src=docx_p)

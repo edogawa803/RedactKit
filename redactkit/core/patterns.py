@@ -155,6 +155,8 @@ PARTY_PERSON_LABELS = (
     "申请执行人|被执行人|再审申请人|申诉人|反诉原告|反诉被告|甲方|乙方|丙方|丁方"
 )
 ORG_PROTECTED_TYPES = {"INSTITUTION_NAME", "ORG", "COMPANY_NAME", "GOVERNMENT_AGENCY", "WORK_UNIT"}
+# 开启“全部名字保留”时统一保留的类型：自然人姓名 + 法人/单位/机构/银行名称
+NAME_KEEP_TYPES = ORG_PROTECTED_TYPES | {"PERSON", "BANK_NAME"}
 
 
 def _is_plausible_party_org(val: str) -> bool:

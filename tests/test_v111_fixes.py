@@ -152,7 +152,8 @@ class FixTests(unittest.TestCase):
             self.assertTrue(all(t.status == "已完成" for t in results), [t.error for t in results])
             for t in results:
                 txt = t.out_path.read_text(encoding="utf-8")
-                self.assertNotIn("张伟", txt, "回退本地引擎后仍应把证人等非保留角色姓名脱敏")
+                self.assertIn("张伟", txt, "姓名默认全保留不脱敏")
+                self.assertNotIn(f"1380000111", txt, "电话仍应脱敏")
             self.assertTrue(any("熔断" in m for m in logs), f"日志中未见熔断提示：{logs}")
 
     def test_direct_batch_realtime_feedback(self):
@@ -246,7 +247,8 @@ class FixTests(unittest.TestCase):
                 timer.stop()
                 self.assertEqual(t.status, "已完成", t.error)
                 out_txt = (out_dir / "判决书模拟_脱敏.txt").read_text(encoding="utf-8")
-                self.assertNotIn("林晓峰", out_txt)
+                self.assertIn("林晓峰", out_txt)
+                self.assertNotIn("13711112222", out_txt)
                 self.assertFalse(win.redact_page.is_running, "任务完成后运行状态未复位")
             finally:
                 if win is not None:

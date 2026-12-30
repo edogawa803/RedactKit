@@ -38,6 +38,8 @@ def make_font(size: int):
 class CoreTest(unittest.TestCase):
     def test_rules_and_replacer(self):
         cfg = default_config()
+        # 单独验证替换器/标签策略时关闭全部名字保留（默认开启全部名字保留由 v137 测试覆盖）
+        cfg["keep_all_names"] = False
         cfg["replacement_mode"] = "smart"
         cfg["custom_words"] = ["星河计划"]
         cfg["entity_types"].append("AUTH_SECRET")
@@ -153,21 +155,21 @@ class CoreTest(unittest.TestCase):
             self.assertNotIn("13812345678", txt_out)
             gbk_out = (base_out / "子目录" / "gbk合同_脱敏.txt").read_bytes().decode("gb18030")
             self.assertIn("张伟", gbk_out)
-            self.assertNotIn("李娜", gbk_out)
+            self.assertIn("李娜", gbk_out)
             self.assertNotIn("13812345678", gbk_out)
 
             d_out = Document(str(base_out / "合同_脱敏.docx"))
             d_text = "\n".join(p.text for p in d_out.paragraphs) + "\n" + "\n".join(c.text for t in d_out.tables for row in t.rows for c in row.cells) + "\n" + d_out.sections[0].header.paragraphs[0].text
             self.assertNotIn("13812345678", d_text, d_text)
             self.assertIn("张伟", d_text, d_text)
-            self.assertNotIn("李娜", d_text, d_text)
+            self.assertIn("李娜", d_text, d_text)
             self.assertNotIn("6222021234567890123", d_text, d_text)
             self.assertIn("原告：", d_text, d_text)
 
             w_out = load_workbook(str(base_out / "名单_脱敏.xlsx"))
             self.assertEqual(w_out.active["B1"].value, "=SUM(1,2)")
             self.assertNotIn("13812345678", str(w_out.active["A2"].value))
-            self.assertNotEqual(w_out.active["A1"].value, "张伟")
+            self.assertEqual(w_out.active["A1"].value, "张伟")
 
             p_out = fitz.open(str(base_out / "起诉状_脱敏.pdf"))
             try:
@@ -175,7 +177,7 @@ class CoreTest(unittest.TestCase):
                 self.assertNotIn("13812345678", pdf_text, pdf_text)
                 self.assertNotIn("110101199003077512", pdf_text, pdf_text)
                 self.assertIn("张伟", pdf_text, pdf_text)
-                self.assertNotIn("李娜", pdf_text, pdf_text)
+                self.assertIn("李娜", pdf_text, pdf_text)
             finally:
                 p_out.close()
 

@@ -7,6 +7,7 @@ import regex as safe_regex
 from .ai_client import AIClient, load_api_key
 from .has_client import HaSClient
 from .patterns import (
+    NAME_KEEP_TYPES,
     NAME_STOPWORDS,
     ORG_PROTECTED_TYPES,
     find_kept_party_orgs,
@@ -34,6 +35,7 @@ class Detector:
         self.custom_template: str = settings.get("custom_template", "【{label}】")
         self.tag_overrides: dict = settings.get("tag_template_overrides", {}) or {}
         self.use_rules: bool = settings.get("use_rules", True)
+        self.keep_all_names: bool = bool(settings.get("keep_all_names", True))
         self.use_has: bool = settings.get("use_has", False)
         self.has_base_url: str = settings.get("has_base_url", "http://127.0.0.1:8080/v1")
         self.has_model: str = settings.get("has_model", "HaS_Text")
@@ -121,11 +123,21 @@ class Detector:
         return None
 
     def ai_type_defs(self) -> list[dict]:
-        """AI 聚焦语义类标签（人名/机构/地址/自定义标签）；身份证电话等交给高速本地正则，减少 AI 负担。"""
+        """AI 聚焦语义类标签（人名/机构/地址/自定义标签）；开启全部名字保留时自动剔除姓名与机构类标签。"""
         defs = self.type_defs()
+        if self.keep_all_names:
+            defs = [d for d in defs if d["id"] not in NAME_KEEP_TYPES]
         if not self.settings.get("ai_focus_semantic", True):
             return defs
         return [d for d in defs if d["id"].startswith("CUSTOM_SEM:") or d["id"] in SEMANTIC_FOCUS_TYPES]
+
+    def filter_keep_all_names(self, matches: list[MatchItem]) -> list[MatchItem]:
+        if not self.keep_all_names:
+            return matches
+        return [
+            m for m in matches
+            if not (m.type_id in NAME_KEEP_TYPES and m.source not in ("custom_word", "custom_regex"))
+        ]
 
     def batch_ner_templates(self, texts: list[str], log_cb=None) -> list[MatchItem]:
         """跨段落/跨页合并后批量调用 AI，返回去重的实体模板（坐标由本地逐处精确查找）。"""
@@ -208,6 +220,8 @@ class Detector:
             tid = self.resolve_ai_type(it["type"])
             val = (it.get("text") or "").strip()
             if not tid or not val:
+                continue
+            if self.keep_all_names and tid in NAME_KEEP_TYPES:
                 continue
             if tid == "PERSON" and val in protected_names:
                 continue
@@ -353,6 +367,7 @@ class Detector:
                         if (m.start(), m.end()) not in existing_person:
                             matches.append(MatchItem(m.start(), m.end(), "PERSON", name, "context"))
 
+        matches = self.filter_keep_all_names(matches)
         matches = filter_protected_person_matches(matches, find_lawyer_names(text), find_kept_party_orgs(text))
         return select_non_overlapping(matches)
 

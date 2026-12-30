@@ -118,6 +118,7 @@ class AdvancedTests(unittest.TestCase):
             out_dir = Path(tmp) / "out"
             src.write_text("原告：张三 证人：李四 电话：13812345678 公司代号：BlueSky2026", encoding="utf-8")
             cfg = default_config()
+            cfg["keep_all_names"] = False  # 本用例验证复核页 PERSON 开关与改词功能，关闭全局名字保留
             cfg["output_dir"] = str(out_dir)
             t = FileTask(src=src)
             scan_tasks([t], cfg)
@@ -217,6 +218,7 @@ class AdvancedTests(unittest.TestCase):
         # Detector + coref 一致性
         cfg = default_config()
         cfg.update({
+            "keep_all_names": False,  # 本用例专门验证 AI PERSON 指代与替换映射机制
             "use_ai_text": True, "use_rules": False, "use_has": False,
             "ai_base_url": self.base_url, "ai_api_key": "sk-test-key", "ai_model": "mock-text",
         })

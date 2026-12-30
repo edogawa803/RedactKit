@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .core.pipeline import collect_files_from_paths, run_batch
 from .core.schemas import load_presets
-from .core.settings import default_config
+from .core.settings import SettingsStore, default_config
 
 
 def _safe_print(msg: str) -> None:
@@ -31,7 +31,12 @@ def run_cli(argv: list[str]) -> int:
         _safe_print("请提供输入文件或文件夹")
         return 2
 
-    cfg = default_config()
+    try:
+        cfg = SettingsStore().dict
+    except Exception:
+        cfg = default_config()
+    cfg = dict(cfg)
+    cfg["keep_structure"] = False if len(args.inputs) == 1 and Path(args.inputs[0]).is_file() else cfg.get("keep_structure", True)
     if args.preset:
         for p in load_presets():
             if p["id"] == args.preset:

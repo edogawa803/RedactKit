@@ -40,7 +40,12 @@ class PartyAndOrgKeepTests(unittest.TestCase):
         self.assertTrue(any("50022919861009041" in v for v in vals), f"身份证应脱敏：{vals}")
         self.assertTrue(any("江北城西大街27号" in v for v in vals), f"地址应脱敏：{vals}")
         self.assertTrue(any("21529.48" in v for v in vals), f"金额应脱敏：{vals}")
-        self.assertIn("朱永利", vals, "未列入保留角色的法定代表人姓名仍按普通规则处理")
+        # v1.3.7 默认所有名字保留：朱永利也保留；关闭 keep_all_names 后法定代表人朱永利仍脱敏
+        self.assertNotIn("朱永利", vals, "默认全部名字保留，法定代表人姓名也保留")
+        cfg2 = default_config()
+        cfg2["keep_all_names"] = False
+        vals2 = [m.text for m in Detector(cfg2).detect(text)]
+        self.assertIn("朱永利", vals2, "关闭全局保留后法定代表人姓名恢复脱敏")
 
     def test_entrusted_and_trustee_entities_and_parties(self):
         det = Detector(default_config())

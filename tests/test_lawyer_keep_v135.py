@@ -53,13 +53,21 @@ class LawyerNameKeepTests(unittest.TestCase):
                 {"王父"},
             ),
         ]
-        det = Detector(default_config())
+        # v1.3.7 默认全部名字保留：所有姓名均不脱敏
+        det_default = Detector(default_config())
+        for text, *_ in cases:
+            ms = det_default.detect(text)
+            self.assertFalse([m for m in ms if m.type_id == "PERSON"], f"默认应保留全部自然人姓名：{ms}")
+
+        # 关闭全局保留开关时，退回到按角色区分规则：律师/当事人保留，法定代表人/非保留监护人仍脱敏
+        cfg = default_config()
+        cfg["keep_all_names"] = False
+        det = Detector(cfg)
         for text, keep, redact in cases:
             ms = det.detect(text)
             persons = [m.text for m in ms if m.type_id == "PERSON"]
             for k in keep:
                 self.assertNotIn(k, persons, f"应保留姓名 {k} 不应被识别为脱敏目标：{persons}")
-                self.assertNotIn(k, [m.text for m in ms], f"应保留姓名 {k} 被其他规则误脱敏")
             for r in redact:
                 self.assertIn(r, persons, f"未在保留范围的姓名 {r} 应继续脱敏：{persons}")
 

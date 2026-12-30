@@ -81,9 +81,12 @@ class RulesPage(QWidget):
         apply_btn.setObjectName("ghostBtn")
         apply_btn.clicked.connect(self._apply_selected_preset)
         self.preset_combo.currentIndexChanged.connect(self._update_preset_desc)
+        self.chk_keep_all_names = QCheckBox("保留全部姓名与单位名称（自然人和法人不脱敏）")
+        self.chk_keep_all_names.setToolTip("默认开启：所有自然人姓名、公司/律所/银行/机关等单位或机构名称一律保留；身份证号、电话、住址、账号、信用代码等仍正常脱敏。")
         p_lay.addWidget(self.preset_combo)
         p_lay.addWidget(self.preset_desc)
         p_lay.addWidget(apply_btn)
+        p_lay.addWidget(self.chk_keep_all_names)
         left_col.addWidget(preset_card)
 
         mode_card, m_lay = self._card("文本脱敏替换策略")
@@ -631,6 +634,7 @@ class RulesPage(QWidget):
         cidx = self.img_color_combo.findData(s.get("image_color", "#000000"))
         self.img_color_combo.setCurrentIndex(max(0, cidx))
         self.chk_pdf_label.setChecked(s.get("pdf_label_mode", True))
+        self.chk_keep_all_names.setChecked(bool(s.get("keep_all_names", True)))
 
         self.words_edit.setPlainText("\n".join(s.get("custom_words", [])))
 
@@ -659,6 +663,7 @@ class RulesPage(QWidget):
         s["image_method"] = self.img_method_combo.currentData()
         s["image_color"] = self.img_color_combo.currentData()
         s["pdf_label_mode"] = self.chk_pdf_label.isChecked()
+        s["keep_all_names"] = self.chk_keep_all_names.isChecked()
         s["custom_words"] = list(dict.fromkeys(l.strip() for l in self.words_edit.toPlainText().splitlines() if l.strip()))
         s["custom_regexes"] = self._collect_regexes()
 

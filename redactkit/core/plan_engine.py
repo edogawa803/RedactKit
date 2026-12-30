@@ -18,6 +18,7 @@ from .flow_ocr import build_image_flow, rects_for_flow_span, standalone_person_s
 from .patterns import (
     _is_plausible_person,
     _is_plausible_org,
+    NAME_KEEP_TYPES,
     find_kept_party_orgs,
     find_lawyer_names,
     ORG_PROTECTED_TYPES,
@@ -156,32 +157,50 @@ def _ai_matches_in_text(text: str, templates: list[MatchItem]) -> list[MatchItem
     return out
 
 
+def _char_rects_for_span(char_bboxes: list, s: int, e: int) -> list[tuple[float, float, float, float]]:
+    """按 rawdict 的真实字符包围盒直接拼接精确矩形（空格跳过），彻底避免字重比例估算切字。"""
+    out: list[list[float]] = []
+    for i in range(max(0, s), min(len(char_bboxes), e)):
+        bb = char_bboxes[i]
+        if bb is None:
+            continue
+        r = [float(bb[0]) - 0.7, float(bb[1]) - 0.5, float(bb[2]) + 0.7, float(bb[3]) + 0.5]
+        if out and r[0] <= out[-1][2] + 2.0 and abs((r[1] + r[3]) / 2 - (out[-1][1] + out[-1][3]) / 2) < (r[3] - r[1]):
+            out[-1][2] = max(out[-1][2], r[2])
+            out[-1][1] = min(out[-1][1], r[1])
+            out[-1][3] = max(out[-1][3], r[3])
+        else:
+            out.append(r)
+    return [tuple(r) for r in out]
+
+
 def _pdf_local_line_rects(page, detector, builder: 'EntityBuilder'):
     line_rects = []
     matched_values: dict[str, str] = {}
-    d = page.get_text('dict')
+    d = page.get_text('rawdict')
     for block in d.get('blocks', []):
         if block.get('type') != 0:
             continue
         for line in block.get('lines', []):
-            spans = [s for s in line.get('spans', []) if s.get('text')]
-            if not spans:
+            char_list: list[str] = []
+            char_bboxes: list = []
+            for s in line.get('spans', []):
+                for ch in s.get('chars', []):
+                    c = ch.get('c', '')
+                    if not c:
+                        continue
+                    char_list.append(c)
+                    char_bboxes.append(None if c.isspace() else ch.get('bbox'))
+            if not char_list:
                 continue
-            line_text = ''.join(s['text'] for s in spans)
-            char_map = [(si, ci) for si, s in enumerate(spans) for ci in range(len(s['text']))]
+            line_text = ''.join(char_list)
             ms = select_non_overlapping(detector.detect(line_text, use_ai=False, use_has=False))
             for m in ms:
                 key = builder.add_match(m)
                 matched_values.setdefault(m.text, key)
-                affected = {}
-                for si, ci in char_map[m.start:m.end]:
-                    affected.setdefault(si, []).append(ci)
-                span_rects = []
-                for si, cidxs in affected.items():
-                    sp = spans[si]
-                    span_rects.append(_span_sub_rect_pdf(sp['bbox'], sp['text'], min(cidxs), max(cidxs) + 1))
-                if span_rects:
-                    r = (min(x[0] for x in span_rects), min(x[1] for x in span_rects), max(x[2] for x in span_rects), max(x[3] for x in span_rects))
+                rects = _char_rects_for_span(char_bboxes, m.start, m.end)
+                if rects:
+                    r = (min(x[0] for x in rects), min(x[1] for x in rects), max(x[2] for x in rects), max(x[3] for x in rects))
                     if not any(_rect_overlap(r, old[0]) > 0.5 for old in line_rects):
                         line_rects.append((r, key))
 
@@ -192,7 +211,7 @@ def _pdf_local_line_rects(page, detector, builder: 'EntityBuilder'):
         try:
             for r in page.search_for(val):
                 if r.width > 2 and r.height > 2:
-                    rt = (r.x0 - 0.8, r.y0 - 0.8, r.x1 + 0.8, r.y1 + 0.8)
+                    rt = (r.x0 - 0.6, r.y0 - 0.5, r.x1 + 0.6, r.y1 + 0.5)
                     if not any(_rect_overlap(rt, old[0]) > 0.5 for old in line_rects):
                         line_rects.append((rt, key))
         except Exception:
@@ -435,8 +454,11 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
 
             # 第三阶段：跨页已知实体汇总（本地标签可信人名/机构 + AI 识别实体），全文扫尾补所有出现位置
             known_values: dict[tuple[str, str], str | None] = {}  # (type_id, val) -> group_key
+            keep_all_names = bool(settings.get("keep_all_names", True))
             for i, ms in local_ms_pages.items():
                 for m in ms:
+                    if keep_all_names and m.type_id in NAME_KEEP_TYPES and m.fixed_rep is None:
+                        continue
                     if m.type_id == "PERSON" and m.source == "context" and _is_plausible_person(m.text):
                         known_values[(m.type_id, m.text)] = m.group_key
                     elif m.type_id == "INSTITUTION_NAME" and _is_plausible_org(m.text):

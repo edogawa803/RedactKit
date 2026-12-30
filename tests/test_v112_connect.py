@@ -158,8 +158,8 @@ class ConnectAIFlowTests(unittest.TestCase):
 
                 self.assertEqual(t.status, "已完成", t.error)
                 out_txt = t.out_path.read_text(encoding="utf-8")
-                self.assertNotIn("唐云舟", out_txt, f"AI 识别的人名未脱敏：{out_txt}")
-                self.assertNotIn("晨曦密令", out_txt, f"AI 识别出的自定义代号未脱敏：{out_txt}")
+                self.assertIn("唐云舟", out_txt, f"默认全部名字保留时 AI 识别的人名应保留：{out_txt}")
+                self.assertNotIn("晨曦密令", out_txt, f"AI 识别出的非名称类敏感代号仍应脱敏：{out_txt}")
                 self.assertGreater(len(_AIRedactMock.calls), 0, "未向 AI API 发送识别请求")
 
                 # 3. 清理后连接临时库关闭

@@ -22,6 +22,8 @@ def default_output_dir() -> str:
 def default_config() -> dict:
     preset = next((p for p in load_presets() if p["id"] == "legal"), load_presets()[0])
     return {
+        "keep_all_names": True,
+        "keep_all_names_migrated": True,
         "preset_id": "legal",
         "entity_types": list(preset["types"]),
         "replacement_mode": "blackbox",
@@ -145,6 +147,9 @@ def _migrate_saved_config(cfg: dict) -> None:
     if not cfg.get("seal_speed_migrated"):
         cfg["red_ink_suppress"] = False
         cfg["seal_speed_migrated"] = True
+    if not cfg.get("keep_all_names_migrated"):
+        cfg["keep_all_names"] = True
+        cfg["keep_all_names_migrated"] = True
 
 
 SENSITIVE_SETTINGS_KEYS = ("ai_api_key",)
