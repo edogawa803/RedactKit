@@ -233,12 +233,13 @@ NER_SYSTEM_PROMPT = (
 
 
 LEGAL_DOMAIN_BLOCK = """【法律文书脱敏边界（必须遵守）】
-- 聚焦真实隐私实体：诉讼当事人/代理人/法定代表人等真实自然人姓名、公司/律所/单位等完整名称、具体住址/住所地/经常居住地，以及下方列出的其他标签。
+- 聚焦真实隐私实体：诉讼当事人（原告、被告、申请人、被申请人、第三人等）与法定代表人等真实自然人姓名、公司/律所/单位等完整名称、具体住址/住所地/经常居住地，以及下方列出的其他标签。
 - 严格禁止误伤（不要输出为敏感实体）：
   1) 法律法规名称（如《民法典》《公司法》《劳动合同法》《民事诉讼法》）与法条编号（如“第XX条”“第XX款”）；
   2) 司法机关通用名称（如“人民法院”“XX市中级人民法院”“人民检察院”，除非类型清单明确要求识别此类机关名称）；
-  3) 职务/身份通称（如“原告”“被告”“审判长”“法定代表人”“甲方”这些词本身）、普通法律术语（如“连带责任”“诉讼时效”“管辖权”）。
-- 人名只取名字本身（2~4 个汉字），不要带“原告：”等前缀或“先生/女士”等称谓后缀；机构名取完整工商/单位名称。"""
+  3) 职务/身份通称（如“原告”“被告”“审判长”“法定代表人”“甲方”这些词本身）、普通法律术语（如“连带责任”“诉讼时效”“管辖权”）；
+  4) 代理律师/执业律师的姓名一律保留不脱敏（例如“委托诉讼代理人：王强”“诉讼代理人李芳”“王芳律师”“代理律师赵敏”中的律师姓名均不要抽取为 PERSON；但当事人本人的姓名仍需正常识别）。
+- 人名只取名字本身（2~4 个汉字），不要带“原告：”等前缀或“先生/女士”“律师”等称谓后缀；机构名取完整工商/单位名称。"""
 
 
 def build_ner_prompt(text: str, type_defs: list[dict], legal_domain: bool = True) -> str:
@@ -611,10 +612,14 @@ class AIClient:
         obj = extract_json_object(content)
         raw_items = parse_ner_entities(obj)
         # 本地校验：只保留在原文中逐字出现的片段（防模型幻觉）
+        from .patterns import find_lawyer_names
+        protected_lawyers = find_lawyer_names(text)
         out = []
         seen = set()
         for it in raw_items:
             val = it["text"].strip()
+            if it["type"].strip().upper() == "PERSON" and val in protected_lawyers:
+                continue
             if not val or val not in text:
                 # 尝试去掉首尾的空白或标点再试一次
                 val2 = val.strip(" \t\r\n\"'“”‘’")

@@ -62,7 +62,16 @@ def collect_local_files() -> dict[str, Path]:
     return local_files
 
 
-def main(tag: str, zip_name: str | None = None) -> None:
+def rel_body_default(asset_name: str, tag: str) -> str:
+    return (
+        f"## 小海脱敏助手 {tag} 绿色免安装版\n\n"
+        f"点击下方 **Assets** 中的 `{asset_name}`（不要点 Source code，源码包不含 exe）。\n"
+        "解压后进入「小海脱敏助手」文件夹，双击 `小海脱敏助手.exe` 即可运行。\n\n"
+        "代码遵循 MIT 许可并基于 DataInfra-RedactionEverything 二次开发；内置 PP-OCRv4 为 Apache-2.0，YuNet 为 MIT。\n"
+    )
+
+
+def main(tag: str, zip_name: str | None = None, title: str | None = None, body: str | None = None) -> None:
     version = tag.lstrip("v")
     zip_path = ROOT / "dist_portable" / (zip_name or f"XiaoHaiRedact_Portable_v{version}_win64.zip")
     if not zip_path.exists():
@@ -134,17 +143,11 @@ def main(tag: str, zip_name: str | None = None) -> None:
         for a in rel.get("assets", []):
             req("DELETE", f"{api}/repos/{OWNER_REPO}/releases/assets/{a['id']}")
     else:
-        body = (
-            f"## 小海脱敏助手 {tag} 绿色免安装版\n\n"
-            f"点击下方 **Assets** 中的 `{asset_name}`（不要点 Source code，源码包不含 exe）。\n"
-            "解压后进入「小海脱敏助手」文件夹，双击 `小海脱敏助手.exe` 即可运行。\n\n"
-            "代码遵循 MIT 许可并基于 DataInfra-RedactionEverything 二次开发；内置 PP-OCRv4 为 Apache-2.0，YuNet 为 MIT。\n"
-        )
         rel = req("POST", f"{api}/repos/{OWNER_REPO}/releases", json={
             "tag_name": tag,
             "target_commitish": "main",
-            "name": f"小海脱敏助手 {tag}（扫描件脱敏修复与法律要素增强）",
-            "body": body,
+            "name": title or f"小海脱敏助手 {tag}",
+            "body": body or rel_body_default(asset_name, tag),
             "draft": False,
             "prerelease": False,
         })
@@ -201,5 +204,12 @@ def main(tag: str, zip_name: str | None = None) -> None:
 
 
 if __name__ == "__main__":
-    tag_arg = sys.argv[1] if len(sys.argv) > 1 else "v1.3.4"
-    main(tag_arg)
+    import argparse
+
+    parser = argparse.ArgumentParser(description="发布便携版到 GitHub Releases")
+    parser.add_argument("tag", help="版本标签，如 v1.3.5")
+    parser.add_argument("--name", default=None, help="Release 标题")
+    parser.add_argument("--body-file", default=None, help="Release 说明文本文件路径（UTF-8）")
+    args = parser.parse_args()
+    rel_body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else None
+    main(args.tag, title=args.name, body=rel_body)

@@ -15,7 +15,7 @@ from openpyxl.comments import Comment
 
 from .handlers.docx_handler import _all_runs, apply_text_edits_to_runs, iter_all_paragraphs
 from .flow_ocr import build_image_flow, rects_for_flow_span, standalone_person_spans
-from .patterns import _is_plausible_person, _is_plausible_org, ORG_REJECT_KEYWORDS
+from .patterns import _is_plausible_person, _is_plausible_org, find_lawyer_names, ORG_REJECT_KEYWORDS
 from .handlers.ocr_redact import (
     _CJK_BASE,
     _char_weight,
@@ -334,6 +334,7 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
         ai_texts_by_page: dict[int, str] = {}
 
         forced_ocr_logged = False
+        protected_names: set[str] = set()
         try:
             # 第一阶段：本地 OCR 与本地规则（强制所有无文字层页面做 OCR）
             for i in range(len(src)):
@@ -358,6 +359,7 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
                     flow = build_image_flow(bgr, s_cfg, cancel_event=cancel_event)
                     page_flows[i] = flow
                     ft = flow["flow_text"]
+                    protected_names.update(find_lawyer_names(ft))
                     ai_texts_by_page[i] = ft
                     local_ms_pages[i] = select_non_overlapping(detector.detect(ft, use_ai=False, use_has=False)) if ft else []
                     if ft and "PERSON" in detector.entity_types:
@@ -368,6 +370,7 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
                     if page_progress_cb:
                         page_progress_cb((i + 1) / max(1, len(src)) * 0.8, 1.0, f"{input_path.name} 扫描页 {i + 1}/{len(src)} 识别完成")
                 else:
+                    protected_names.update(find_lawyer_names(page.get_text("text")))
                     lrects = _pdf_local_line_rects(page, detector, builder)
                     if settings.get("use_ai_vision") and settings.get("ai_vision_all_pdf"):
                         pix = page.get_pixmap(dpi=PDF_SCAN_DPI, alpha=False)
@@ -389,8 +392,17 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
             # 收集文本页本地规则结果（上面已运行 _pdf_local_line_rects 登记过文本页实体；文本页命中由 lrects 保留）
 
             # 第二阶段：全文件跨页跨段合并批量 AI 语义识别
+            # 律师姓名全保留：跨页汇总所有已识别的律师姓名，过滤本地、独立签名框、AI 及扫尾匹配
+            if protected_names:
+                for i in list(local_ms_pages.keys()):
+                    local_ms_pages[i] = [m for m in local_ms_pages[i] if not (m.type_id == "PERSON" and m.text in protected_names)]
+                for i, rects_list in text_lrects.items():
+                    text_lrects[i] = [(r, k) for r, k in rects_list if not (k.startswith("PERSON||") and k.split("||", 1)[1] in protected_names)]
+
             ordered_texts = [ai_texts_by_page[i] for i in sorted(ai_texts_by_page.keys())]
             ai_templates = detector.batch_ner_templates(ordered_texts, log_cb=settings.get("_log_cb")) if settings.get("use_ai_text") else []
+            if protected_names:
+                ai_templates = [t for t in ai_templates if not (t.type_id == "PERSON" and t.text in protected_names)]
 
             # 第三阶段：跨页已知实体汇总（本地标签可信人名/机构 + AI 识别实体），全文扫尾补所有出现位置
             known_values: dict[tuple[str, str], str | None] = {}  # (type_id, val) -> group_key
@@ -402,6 +414,10 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
                         known_values[(m.type_id, m.text)] = m.group_key
                     elif m.fixed_rep is not None:
                         known_values[(m.type_id, m.text)] = m.group_key
+            if protected_names:
+                for (tid, val) in list(known_values.keys()):
+                    if tid == "PERSON" and val in protected_names:
+                        del known_values[(tid, val)]
             # 银行简称扫尾：已从全称（如“华夏银行股份有限公司重庆分行”）确认的机构，提取“XX银行”简称覆盖全文提及处
             for (tid, val) in list(known_values.keys()):
                 bpos = val.find("银行")
@@ -513,6 +529,11 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
                 entry["boxes"] = boxes
 
             pages = [page_entries[i] for i in sorted(page_entries.keys())]
+            if protected_names:
+                used_keys = {b["key"] for p in pages for b in (p.get("boxes") or p.get("rects") or [])}
+                for k in list(builder.map.keys()):
+                    if k.startswith("PERSON||") and k.split("||", 1)[1] in protected_names and k not in used_keys:
+                        del builder.map[k]
         finally:
             src.close()
         plan.update({"kind": "pdf", "pages": pages})
@@ -534,6 +555,9 @@ def scan_file(input_path: Path, settings: dict, page_progress_cb=None, cancel_ev
         ai_tpl = detector.batch_ner_templates([ft], log_cb=settings.get("_log_cb")) if (settings.get("use_ai_text") and ft) else []
         ai_ms = _ai_matches_in_text(ft, ai_tpl) if ai_tpl else []
         fms = select_non_overlapping(local_ms + ai_ms)
+        protected_names = find_lawyer_names(ft)
+        if protected_names:
+            fms = [m for m in fms if not (m.type_id == "PERSON" and m.text in protected_names)]
 
         for ve in flow.get("visual_entities", []):
             builder.add_visual(ve["key"], ve["type_id"], ve["text"], ve["count"])

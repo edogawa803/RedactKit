@@ -139,12 +139,68 @@ def _is_plausible_person(name: str) -> bool:
         return False
     if name in NAME_STOPWORDS or name in SHORT_NAME_EXCLUDE:
         return False
-    if any(k in name for k in ("银行", "人民", "公司", "信用", "纠纷", "法律", "调解", "合同", "申请", "身份", "地址", "电话", "本金", "利息")):
+    if any(k in name for k in ("银行", "人民", "公司", "信用", "纠纷", "法律", "调解", "合同", "申请", "身份", "地址", "电话", "本金", "利息", "律师", "事务所")):
         return False
-    # 尾字为常见非姓名虚词时不取
-    if name[-1] in ("的", "了", "与", "和", "向", "于", "在", "是", "为", "及", "或", "等", "等", "号", "元", "年", "月"):
+    # 尾字为常见非姓名虚词时不取（含“律”：避免“王芳律师”被截取成“王芳律”）
+    if name[-1] in ("的", "了", "与", "和", "向", "于", "在", "是", "为", "及", "或", "等", "号", "元", "年", "月", "律"):
         return False
     return True
+
+
+LAWYER_ROLE_LABELS = (
+    "委托诉讼代理人|诉讼代理人|委托代理人|代理律师|承办律师|辩护律师|专职律师|兼职律师|实习律师|律师"
+)
+
+
+def find_lawyer_names(text: str) -> set[str]:
+    """识别文本中属于代理律师/执业律师的姓名，这些姓名在法律文书中全保留不脱敏。
+
+    覆盖两类常见写法：
+    1) 角色标签引导：委托诉讼代理人、诉讼代理人、委托代理人、代理律师、承办律师、律师等后的姓名；
+    2) 姓名紧跟“律师”二字：如“王芳律师”（排除“XX律师事务所”中的机构片段）。
+    """
+    if not text:
+        return set()
+    names: set[str] = set()
+
+    pat_label = re.compile(
+        rf"(?:{LAWYER_ROLE_LABELS})(?:\s*[（(][^）)\n]{{1,12}}[）)])?\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[\u4e00-\u9fa5]{{1,2}}|[{SURNAMES}][\u4e00-\u9fa5]{{1,2}})"
+    )
+    for m in pat_label.finditer(text):
+        s, e = m.start(1), m.end(1)
+        name, e = _trim_person_candidate(text, m.group(1), s, e)
+        name = text[s:e]
+        if not _is_plausible_person(name):
+            continue
+        if name.endswith(("事", "务", "业")) or name in ("事务所", "法律"):
+            continue
+        names.add(name)
+
+    pat_suffix = re.compile(
+        rf"((?:{COMPOUND_SURNAMES})[\u4e00-\u9fa5]{{1,2}}|[{SURNAMES}][\u4e00-\u9fa5]{{1,2}})(?=律师)"
+    )
+    for m in pat_suffix.finditer(text):
+        cand = m.group(1)
+        if cand[-1] in ("律", "的") or text[m.end():].startswith("事务所"):
+            continue
+        if _is_plausible_person(cand):
+            names.add(cand)
+
+    # 姓名后带括号注明律师事务所身份（如“刘洋（XX律师事务所律师）”）
+    pat_firm = re.compile(
+        rf"((?:{COMPOUND_SURNAMES})[\u4e00-\u9fa5]{{1,2}}|[{SURNAMES}][\u4e00-\u9fa5]{{1,2}})\s*[（(][^）)\n]{{0,40}}律师事务所[^）)\n]{{0,20}}[）)]"
+    )
+    for m in pat_firm.finditer(text):
+        cand = m.group(1)
+        if cand[-1] != "律" and _is_plausible_person(cand):
+            names.add(cand)
+    return names
+
+
+def filter_protected_person_matches(matches: list, protected: set[str]) -> list:
+    if not protected:
+        return matches
+    return [m for m in matches if not (m.type_id == "PERSON" and m.text in protected)]
 
 
 TRIM_LEFT = "：:，,。；;、（）()【】[]「」《》<> \t\r\n　"
@@ -243,7 +299,7 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
     # 中文姓名：角色上下文 + 姓氏库
     if "PERSON" in enabled_types:
         role_pat = re.compile(
-            rf"(?:{ROLE_LABELS})\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[一-龥]{{1,2}}|[{SURNAMES}][一-龥]{{1,2}})"
+            rf"(?:{ROLE_LABELS})(?:\s*[（(][^）)\n]{{1,12}}[）)])?\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[一-龥]{{1,2}}|[{SURNAMES}][一-龥]{{1,2}})"
         )
         for m in role_pat.finditer(text):
             name = m.group(1)
@@ -318,5 +374,8 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
         if 2 <= len(stripped) <= 3 and stripped[0] in SURNAMES and _is_plausible_person(stripped):
             s = text.find(stripped)
             matches.append(MatchItem(s, s + len(stripped), "PERSON", stripped, "context"))
+
+    if "PERSON" in enabled_types:
+        matches = filter_protected_person_matches(matches, find_lawyer_names(text))
 
     return matches

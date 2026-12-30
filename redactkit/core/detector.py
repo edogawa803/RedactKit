@@ -6,7 +6,7 @@ import regex as safe_regex
 
 from .ai_client import AIClient, load_api_key
 from .has_client import HaSClient
-from .patterns import NAME_STOPWORDS, run_builtin_rules
+from .patterns import NAME_STOPWORDS, find_lawyer_names, filter_protected_person_matches, run_builtin_rules
 from .replacer import MatchItem, select_non_overlapping
 from .cancel import RedactCancelled
 from .schemas import load_entity_types
@@ -190,11 +190,17 @@ class Detector:
             # 取消或结束时绝不等待未完成的后台 HTTP 请求
             pool.shutdown(wait=False, cancel_futures=True)
 
+        protected_names: set[str] = set()
+        for t in texts:
+            protected_names.update(find_lawyer_names(t))
+
         uniq_templates: dict[tuple[str, str], MatchItem] = {}
         for it in all_raw:
             tid = self.resolve_ai_type(it["type"])
             val = (it.get("text") or "").strip()
             if not tid or not val:
+                continue
+            if tid == "PERSON" and val in protected_names:
                 continue
             key = (tid, val)
             if key not in uniq_templates:
@@ -336,6 +342,7 @@ class Detector:
                         if (m.start(), m.end()) not in existing_person:
                             matches.append(MatchItem(m.start(), m.end(), "PERSON", name, "context"))
 
+        matches = filter_protected_person_matches(matches, find_lawyer_names(text))
         return select_non_overlapping(matches)
 
     @staticmethod
