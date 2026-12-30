@@ -22,9 +22,9 @@ from redactkit.core.settings import default_config
 SAMPLE_TEXT = (
     "原告：张伟，身份证号110101199003077512，联系电话13812345678，电子邮箱zhangwei@example.com。\n"
     "被告：北京星辰科技有限公司，统一社会信用代码91110108MA01ABCD2X，住所地北京市海淀区中关村大街1号院3号楼5层。\n"
-    "法定代表人：李娜。开户银行：中国银行北京海淀支行，银行卡号6222021234567890123。\n"
+    "担保方：上海某某担保有限公司。法定代表人：李娜。开户银行：中国银行北京海淀支行，银行卡号6222021234567890123。\n"
     "案号：（2025）京0108民初12345号，合同金额人民币1,250,000.00元，签订日期2025年6月18日。\n"
-    "再次联系张伟或拨打13812345678确认机密代号“星河计划”与密码：Passw0rd!99。\n"
+    "再次联系李娜或拨打13812345678确认机密代号“星河计划”与密码：Passw0rd!99。\n"
 )
 
 
@@ -53,7 +53,9 @@ class CoreTest(unittest.TestCase):
         ctx = RedactionContext("smart")
         redacted, count = ctx.apply_to_text(SAMPLE_TEXT, matches)
         self.assertIn("[姓名一]", redacted)
-        self.assertNotIn("张伟", redacted)
+        self.assertIn("原告：张伟", redacted)
+        self.assertIn("北京星辰科技有限公司", redacted)
+        self.assertNotIn("李娜", redacted)
         self.assertNotIn("13812345678", redacted)
         self.assertNotIn("110101199003077512", redacted)
         self.assertNotIn("星河计划", redacted)
@@ -63,7 +65,7 @@ class CoreTest(unittest.TestCase):
         mask = RedactionContext("mask")
         masked, _ = mask.apply_to_text(SAMPLE_TEXT, matches)
         self.assertIn("138****5678", masked)
-        self.assertIn("张*", masked)
+        self.assertIn("李*", masked)
 
     def test_all_formats_end_to_end(self):
         with TemporaryDirectory() as tmp:
@@ -150,12 +152,15 @@ class CoreTest(unittest.TestCase):
             txt_out = (base_out / "说明_脱敏.txt").read_text(encoding="utf-8")
             self.assertNotIn("13812345678", txt_out)
             gbk_out = (base_out / "子目录" / "gbk合同_脱敏.txt").read_bytes().decode("gb18030")
-            self.assertNotIn("张伟", gbk_out)
+            self.assertIn("张伟", gbk_out)
+            self.assertNotIn("李娜", gbk_out)
+            self.assertNotIn("13812345678", gbk_out)
 
             d_out = Document(str(base_out / "合同_脱敏.docx"))
             d_text = "\n".join(p.text for p in d_out.paragraphs) + "\n" + "\n".join(c.text for t in d_out.tables for row in t.rows for c in row.cells) + "\n" + d_out.sections[0].header.paragraphs[0].text
             self.assertNotIn("13812345678", d_text, d_text)
-            self.assertNotIn("张伟", d_text, d_text)
+            self.assertIn("张伟", d_text, d_text)
+            self.assertNotIn("李娜", d_text, d_text)
             self.assertNotIn("6222021234567890123", d_text, d_text)
             self.assertIn("原告：", d_text, d_text)
 
@@ -169,7 +174,8 @@ class CoreTest(unittest.TestCase):
                 pdf_text = "".join(pg.get_text() for pg in p_out)
                 self.assertNotIn("13812345678", pdf_text, pdf_text)
                 self.assertNotIn("110101199003077512", pdf_text, pdf_text)
-                self.assertNotIn("张伟", pdf_text, pdf_text)
+                self.assertIn("张伟", pdf_text, pdf_text)
+                self.assertNotIn("李娜", pdf_text, pdf_text)
             finally:
                 p_out.close()
 

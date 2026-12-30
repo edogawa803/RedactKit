@@ -75,23 +75,24 @@ class LegalSpeedTests(unittest.TestCase):
             base = Path(tmp)
             # 法律文本：签订日期不应涂黑，出生日期与当事人应涂黑
             src = base / "起诉.txt"
-            src.write_text("合同签订日期为2025年6月18日，当事人：欧阳震华，出生日期：1985年4月12日，联系电话13812345678。", encoding="utf-8")
+            src.write_text("合同签订日期为2025年6月18日，当事人：林晓峰，法定代表人：欧阳震华，出生日期：1985年4月12日，联系电话13812345678。", encoding="utf-8")
             cfg["output_dir"] = str(base / "out")
             t = FileTask(src=src)
             run_batch([t], cfg)
             self.assertEqual(t.status, "已完成", t.error)
             out = t.out_path.read_text(encoding="utf-8")
             self.assertIn("2025年6月18日", out, "泛合同签订日期不应被法律默认预设涂黑")
-            self.assertNotIn("欧阳震华", out, "复姓当事人姓名应被黑块覆盖")
+            self.assertIn("林晓峰", out, "当事人姓名应保留不脱敏")
+            self.assertNotIn("欧阳震华", out, "非保留标签的复姓姓名应被黑块覆盖")
             self.assertNotIn("1985年4月12日", out, "出生日期应被遮盖")
             self.assertIn("█", out, "文本默认应使用黑方块覆盖")
-            self.assertNotIn("[", out.split("当事人：")[1][:6], "黑框模式不应输出方括号标签")
+            self.assertNotIn("[", out.split("法定代表人：")[1][:6], "黑框模式不应输出方括号标签")
 
             # PDF 文本页应为纯黑填充框
             pdf_p = base / "合同.pdf"
             doc = fitz.open()
             pg = doc.new_page()
-            pg.insert_textbox(fitz.Rect(40, 40, 550, 300), "被告：林晓峰 电话13711112222", fontname="china-s", fontsize=14)
+            pg.insert_textbox(fitz.Rect(40, 40, 550, 300), "证人：王建国 被告：林晓峰 电话13711112222", fontname="china-s", fontsize=14)
             doc.save(str(pdf_p))
             doc.close()
             tp = FileTask(src=pdf_p)
@@ -103,7 +104,8 @@ class LegalSpeedTests(unittest.TestCase):
             txt_after = out_pdf[0].get_text()
             out_pdf.close()
             self.assertGreater(len(black_fills), 0, f"PDF 页未绘制纯黑框：fill 列表={[d.get('fill') for d in drawings]}")
-            self.assertNotIn("林晓峰", txt_after)
+            self.assertNotIn("王建国", txt_after)
+            self.assertIn("林晓峰", txt_after)
             self.assertNotIn("13711112222", txt_after)
 
     def test_batch_ai_speedup_vs_per_paragraph(self):

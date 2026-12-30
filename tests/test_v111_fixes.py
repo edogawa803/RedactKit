@@ -126,7 +126,7 @@ class FixTests(unittest.TestCase):
             out_dir = base / "out"
             src_dir.mkdir()
             for i in range(6):
-                (src_dir / f"doc{i}.txt").write_text(f"原告：张伟，电话1380000111{i}。再次联系张伟。", encoding="utf-8")
+                (src_dir / f"doc{i}.txt").write_text(f"证人：张伟，电话1380000111{i}。再次联系张伟。", encoding="utf-8")
 
             # 直接指向会立即返回 401 的本地端口（本地回环马上拒绝）
             import socket
@@ -152,7 +152,7 @@ class FixTests(unittest.TestCase):
             self.assertTrue(all(t.status == "已完成" for t in results), [t.error for t in results])
             for t in results:
                 txt = t.out_path.read_text(encoding="utf-8")
-                self.assertNotIn("张伟", txt, "回退本地引擎后仍应把姓名脱敏")
+                self.assertNotIn("张伟", txt, "回退本地引擎后仍应把证人等非保留角色姓名脱敏")
             self.assertTrue(any("熔断" in m for m in logs), f"日志中未见熔断提示：{logs}")
 
     def test_direct_batch_realtime_feedback(self):
@@ -198,7 +198,7 @@ class FixTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)
             src = tmp_p / "判决书模拟.txt"
-            src.write_text("当事人：林晓峰，电话13711112222。再次联系林晓峰。", encoding="utf-8")
+            src.write_text("证人：林晓峰，电话13711112222。再次联系林晓峰。", encoding="utf-8")
             out_dir = tmp_p / "输出"
 
             win = MainWindow.__new__(MainWindow)

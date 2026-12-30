@@ -111,7 +111,10 @@ class FlowMappingAndLegacyOcrTests(unittest.TestCase):
             t = FileTask(src=pdf_p)
             run_batch([t], cfg)
             self.assertEqual(t.status, "已完成", t.error)
-            self.assertGreaterEqual(t.hits, 6, f"强制 OCR 后命中数异常偏低：{t.hits}")
+            self.assertGreaterEqual(t.hits, 4, f"强制 OCR 后命中数异常偏低：{t.hits}")
+            ent_texts = [e["text"] for e in t.plan.get("entities", []) if not e.get("is_visual")]
+            self.assertFalse(any("李建国" in et or "华夏银行" in et for et in ent_texts), f"当事人及当事人机构应保留：{ent_texts}")
+            self.assertTrue(any("9150000090285585XK" in et for et in ent_texts), f"信用代码应脱敏：{ent_texts}")
             self.assertTrue(t.out_path.exists())
             self.assertTrue(cfg["write_report"] is False)
             self.assertFalse((Path(cfg["output_dir"]) / "脱敏报告.csv").exists())

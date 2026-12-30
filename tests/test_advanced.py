@@ -116,7 +116,7 @@ class AdvancedTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             src = Path(tmp) / "案件.txt"
             out_dir = Path(tmp) / "out"
-            src.write_text("原告：张三 电话：13812345678 公司代号：BlueSky2026", encoding="utf-8")
+            src.write_text("原告：张三 证人：李四 电话：13812345678 公司代号：BlueSky2026", encoding="utf-8")
             cfg = default_config()
             cfg["output_dir"] = str(out_dir)
             t = FileTask(src=src)
@@ -137,6 +137,7 @@ class AdvancedTests(unittest.TestCase):
             out_text = t.out_path.read_text(encoding="utf-8")
             self.assertIn("13812345678", out_text, "取消勾选的电话不应被脱敏")
             self.assertIn("【当事人甲】", out_text)
+            self.assertIn("原告：张三", out_text, "原告姓名应保留")
             self.assertIn("***机密***", out_text)
             self.assertNotIn("BlueSky2026", out_text)
 

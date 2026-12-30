@@ -150,26 +150,77 @@ def _is_plausible_person(name: str) -> bool:
 LAWYER_ROLE_LABELS = (
     "委托诉讼代理人|诉讼代理人|委托代理人|代理律师|承办律师|辩护律师|专职律师|兼职律师|实习律师|律师"
 )
+PARTY_PERSON_LABELS = (
+    "当事人姓名|当事人|委托人|委托方|受托人|受托方|原告|被告|第三人|申请人|被申请人|上诉人|被上诉人|"
+    "申请执行人|被执行人|再审申请人|申诉人|反诉原告|反诉被告|甲方|乙方|丙方|丁方"
+)
+ORG_PROTECTED_TYPES = {"INSTITUTION_NAME", "ORG", "COMPANY_NAME", "GOVERNMENT_AGENCY", "WORK_UNIT"}
+
+
+def _is_plausible_party_org(val: str) -> bool:
+    if not val:
+        return False
+    if _is_plausible_org(val):
+        return True
+    # 银行简称直接作当事人抬头（如“申请人：华夏银行”）
+    if 4 <= len(val) <= 12 and val.endswith("银行") and not any(k in val for k in ORG_REJECT_KEYWORDS):
+        return True
+    return False
+
+
+def find_kept_party_orgs(text: str) -> set[str]:
+    """识别委托人、受托人、当事人标签后的法人/机构名称（含银行简称），这些名称在法律文书中保留不脱敏。"""
+    if not text:
+        return set()
+    orgs: set[str] = set()
+    label_pat = re.compile(rf"(?:{PARTY_PERSON_LABELS})(?:\s*[（(][^）)\n]{{1,12}}[）)])?\s*[:：]\s*|(?:{PARTY_PERSON_LABELS})\s+")
+    colon_pat = re.compile(rf"(?:{PARTY_PERSON_LABELS})(?:\s*[（(][^）)\n]{{1,12}}[）)])?\s*[:：]?\s*")
+    for m in colon_pat.finditer(text):
+        pos = m.end()
+        # 无冒号且下一字符非空格直接连写的机构名也可识别；但避免把正文动词句误吞，仍走严格机构后缀校验
+        seg = text[pos:pos + 60]
+        if not seg:
+            continue
+        cand = None
+        m_org = re.match(rf"[\u4e00-\u9fa5（）()A-Za-z0-9]{{2,38}}?(?:{ORG_SUFFIX})", seg)
+        if m_org:
+            cand = m_org.group(0)
+            extra = re.match(r"(?:[\u4e00-\u9fa5]{1,8}(?:分行|支行|营业部))", seg[len(cand):len(cand) + 16])
+            if extra and "银行" in cand:
+                cand += extra.group(0)
+        else:
+            m_bank = re.match(r"[\u4e00-\u9fa5]{2,8}银行(?=[与，。、\s（(]|$)", seg)
+            if m_bank:
+                cand = m_bank.group(0)
+        if cand and _is_plausible_party_org(cand):
+            # 剥离开头可能紧贴的冒号残余
+            cand = cand.lstrip("：:")
+            if _is_plausible_party_org(cand):
+                orgs.add(cand)
+    return orgs
 
 
 def find_lawyer_names(text: str) -> set[str]:
-    """识别文本中属于代理律师/执业律师的姓名，这些姓名在法律文书中全保留不脱敏。
+    """识别法律文书中应保留的姓名：代理律师 + 委托人/受托人/当事人（自然人）。保留历史函数名兼容调用。
 
-    覆盖两类常见写法：
-    1) 角色标签引导：委托诉讼代理人、诉讼代理人、委托代理人、代理律师、承办律师、律师等后的姓名；
-    2) 姓名紧跟“律师”二字：如“王芳律师”（排除“XX律师事务所”中的机构片段）。
+    覆盖写法：
+    1) 律师/委托人/受托人/当事人等角色标签后的姓名；
+    2) 姓名紧跟“律师”二字：如“王芳律师”（排除“XX律师事务所”中的机构片段）；
+    3) 姓名后带括号注明律师事务所身份：如“刘洋（XX律师事务所律师）”。
     """
     if not text:
         return set()
     names: set[str] = set()
 
     pat_label = re.compile(
-        rf"(?:{LAWYER_ROLE_LABELS})(?:\s*[（(][^）)\n]{{1,12}}[）)])?\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[\u4e00-\u9fa5]{{1,2}}|[{SURNAMES}][\u4e00-\u9fa5]{{1,2}})"
+        rf"(?:{LAWYER_ROLE_LABELS}|{PARTY_PERSON_LABELS})(?:\s*[（(][^）)\n]{{1,12}}[）)])?\s*[:：]?\s*((?:{COMPOUND_SURNAMES})[\u4e00-\u9fa5]{{1,2}}|[{SURNAMES}][\u4e00-\u9fa5]{{1,2}})"
     )
     for m in pat_label.finditer(text):
         s, e = m.start(1), m.end(1)
         name, e = _trim_person_candidate(text, m.group(1), s, e)
         name = text[s:e]
+        if name.endswith("银") and text[e:e + 1] == "行":
+            continue
         if not _is_plausible_person(name):
             continue
         if name.endswith(("事", "务", "业")) or name in ("事务所", "法律"):
@@ -197,10 +248,14 @@ def find_lawyer_names(text: str) -> set[str]:
     return names
 
 
-def filter_protected_person_matches(matches: list, protected: set[str]) -> list:
-    if not protected:
+def filter_protected_person_matches(matches: list, protected: set[str], protected_orgs: set[str] | None = None) -> list:
+    if not protected and not protected_orgs:
         return matches
-    return [m for m in matches if not (m.type_id == "PERSON" and m.text in protected)]
+    return [
+        m for m in matches
+        if not (m.type_id == "PERSON" and m.text in protected)
+        and not (protected_orgs and m.type_id in ORG_PROTECTED_TYPES and m.text in protected_orgs)
+    ]
 
 
 TRIM_LEFT = "：:，,。；;、（）()【】[]「」《》<> \t\r\n　"
@@ -375,7 +430,6 @@ def run_builtin_rules(text: str, enabled_types: set[str]) -> list[MatchItem]:
             s = text.find(stripped)
             matches.append(MatchItem(s, s + len(stripped), "PERSON", stripped, "context"))
 
-    if "PERSON" in enabled_types:
-        matches = filter_protected_person_matches(matches, find_lawyer_names(text))
+    matches = filter_protected_person_matches(matches, find_lawyer_names(text), find_kept_party_orgs(text))
 
     return matches
